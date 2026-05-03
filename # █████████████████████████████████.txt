@@ -1,0 +1,4420 @@
+# ██████████████████████████████████████████████████████████
+# PROJECT TARTARUS — COMPLETE IMPLEMENTATION SPECIFICATION
+# A High-Frequency Dark Pool Matching Engine
+# ██████████████████████████████████████████████████████████
+#
+# VERSION: 1.0 — FULL LOCAL BUILD, NO DEPLOYMENT
+# SCOPE: End-to-end: Rust backend engine + Next.js frontend terminal
+# DATA: Synthetic (fake), self-generated, realistic market simulation
+# GOAL: Claude Code builds this in ONE pass, ZERO ambiguity
+# ██████████████████████████████████████████████████████████
+
+---
+
+## TABLE OF CONTENTS
+
+1. [Project Overview & Philosophy](#1-project-overview--philosophy)
+2. [Complete Directory Structure](#2-complete-directory-structure)
+3. [Technology Stack — Final Decisions](#3-technology-stack--final-decisions)
+4. [Backend: Rust Matching Engine](#4-backend-rust-matching-engine)
+   - 4.1 Cargo.toml
+   - 4.2 Core Data Structures (Limit Order Book)
+   - 4.3 Order Types & Enums
+   - 4.4 The Matching Algorithm
+   - 4.5 Fake Market Data Generator
+   - 4.6 Binary Protocol (Custom Wire Format)
+   - 4.7 WebSocket Server (tokio + tungstenite)
+   - 4.8 Market Simulator (the heartbeat)
+   - 4.9 REST API Endpoints
+   - 4.10 Main entry point
+5. [Frontend: Next.js Terminal](#5-frontend-nextjs-terminal)
+   - 5.1 package.json
+   - 5.2 Project Config (next.config, tailwind, tsconfig)
+   - 5.3 Global Aesthetic System (CSS Variables, Fonts)
+   - 5.4 WebSocket Hook (binary frame decoder)
+   - 5.5 Canvas Order Book Renderer
+   - 5.6 WebGL Candlestick Chart
+   - 5.7 Trade Feed Component
+   - 5.8 Market Depth Heatmap
+   - 5.9 Ticker Header Component
+   - 5.10 Order Entry Panel
+   - 5.11 Main Terminal Page Layout
+   - 5.12 Next.js API Routes (proxy to Rust)
+6. [Binary Protocol Specification](#6-binary-protocol-specification)
+7. [Fake Data Simulation Design](#7-fake-data-simulation-design)
+8. [Aesthetic Design System](#8-aesthetic-design-system)
+9. [Local Run Instructions](#9-local-run-instructions)
+10. [Implementation Order for Claude Code](#10-implementation-order-for-claude-code)
+
+---
+
+## 1. PROJECT OVERVIEW & PHILOSOPHY
+
+### What TARTARUS Is
+
+TARTARUS is a private "dark pool" financial exchange simulator. In the real world, dark pools are private exchanges operated by large banks and institutional investors where massive block trades are executed away from public markets to avoid price impact. They handle trillions of dollars in volume daily and are the subject of significant regulatory scrutiny.
+
+This project simulates the **core infrastructure** of such a system:
+
+- A **Limit Order Book (LOB)** matching engine written in Rust running in memory
+- A **market data feed** broadcasting thousands of fake price ticks per second over WebSocket
+- A **trading terminal UI** rendered at 60fps using Canvas and WebGL, designed to look like something used by a Roman senator who also happens to trade derivatives
+
+### What "Fake Data" Means Here
+
+There is NO external API. The Rust backend contains a **market simulator** that:
+- Runs multiple fake ticker symbols (`NVDA`, `BTC`, `SPX`, `ETH`, `AAPL`, `TSLA`)
+- Uses a **geometric Brownian motion** model to generate realistic price walks
+- Spawns synthetic market participants (bots: market makers, momentum traders, noise traders)
+- These bots submit, cancel, and modify orders against the LOB continuously
+- The LOB matching engine processes these orders and generates real trade executions
+- All of this is broadcast over WebSocket to any connected frontend clients
+
+The frontend receives this data, decodes the binary frames, and renders it in real time.
+
+### The "Extreme" Constraints (Non-Negotiable)
+
+1. **NO JSON on the WebSocket wire** — all market data frames use a custom binary protocol (defined in Section 6)
+2. **NO React state for the order book or chart** — these are rendered directly to `<canvas>` using `requestAnimationFrame` loops
+3. **NO polling** — everything is push-based over WebSocket
+4. **The Rust engine must use** `BTreeMap` for price levels (O(log n) insertion, O(1) best bid/ask) and `HashMap<OrderId, Order>` for O(1) order lookup and cancellation
+5. **The matching loop must process** at least 100,000 orders/second on a single thread (achievable in Rust easily)
+
+---
+
+## 2. COMPLETE DIRECTORY STRUCTURE
+
+```
+tartarus/
+├── README.md
+├── engine/                          # Rust backend
+│   ├── Cargo.toml
+│   └── src/
+│       ├── main.rs                  # Entry point, server bootstrap
+│       ├── orderbook/
+│       │   ├── mod.rs               # Module declarations
+│       │   ├── types.rs             # Order, Trade, OrderSide, OrderType enums
+│       │   ├── level.rs             # PriceLevel struct (linked list of orders at a price)
+│       │   ├── book.rs              # LimitOrderBook: the core BTreeMap structure
+│       │   └── matching.rs          # The matching algorithm
+│       ├── simulator/
+│       │   ├── mod.rs
+│       │   ├── market.rs            # Market struct: manages multiple symbols
+│       │   ├── gbm.rs               # Geometric Brownian Motion price generator
+│       │   └── bots.rs              # Synthetic trading bot behaviors
+│       ├── protocol/
+│       │   ├── mod.rs
+│       │   ├── encoder.rs           # Binary frame encoder (Rust structs → bytes)
+│       │   └── decoder.rs           # Binary frame decoder (bytes → Rust structs)
+│       ├── server/
+│       │   ├── mod.rs
+│       │   ├── ws_handler.rs        # WebSocket connection handler
+│       │   ├── broadcast.rs         # Multi-client broadcast channel
+│       │   └── rest.rs              # REST API handlers (HTTP via axum)
+│       └── metrics.rs               # Performance counters (orders/sec, latency)
+│
+└── terminal/                        # Next.js frontend
+    ├── package.json
+    ├── next.config.js
+    ├── tailwind.config.js
+    ├── tsconfig.json
+    ├── postcss.config.js
+    ├── public/
+    │   └── fonts/                   # Self-hosted fonts (downloaded via script)
+    └── src/
+        ├── app/
+        │   ├── layout.tsx           # Root layout, font loading, global CSS
+        │   ├── page.tsx             # Main terminal page
+        │   ├── globals.css          # CSS variables, typography, global resets
+        │   └── api/
+        │       └── orders/
+        │           └── route.ts     # Next.js API route (proxy to Rust REST)
+        ├── components/
+        │   ├── Terminal/
+        │   │   ├── index.tsx        # Main terminal layout orchestrator
+        │   │   ├── Header.tsx       # Top bar: logo, ticker selector, connection status
+        │   │   └── StatusBar.tsx    # Bottom bar: latency, orders/sec, clock
+        │   ├── OrderBook/
+        │   │   ├── index.tsx        # Canvas-rendered order book component
+        │   │   └── renderer.ts      # Pure canvas drawing logic (no React inside)
+        │   ├── Chart/
+        │   │   ├── index.tsx        # WebGL/Canvas candlestick chart wrapper
+        │   │   ├── CandleRenderer.ts # Canvas 2D candlestick renderer
+        │   │   └── useChartData.ts  # Hook: maintains OHLCV history from ticks
+        │   ├── TradeFeed/
+        │   │   ├── index.tsx        # Canvas-rendered scrolling trade tape
+        │   │   └── renderer.ts      # Trade tape canvas drawing
+        │   ├── DepthChart/
+        │   │   ├── index.tsx        # Market depth (bid/ask area chart) canvas
+        │   │   └── renderer.ts
+        │   ├── OrderEntry/
+        │   │   └── index.tsx        # Order submission form (real HTML, low frequency)
+        │   └── Metrics/
+        │       └── index.tsx        # Engine metrics display
+        ├── hooks/
+        │   ├── useMarketSocket.ts   # Main WebSocket hook, binary frame decoder
+        │   ├── useOrderBook.ts      # Maintains LOB state from WebSocket frames
+        │   ├── useTradeHistory.ts   # Circular buffer of recent trades
+        │   └── useThrottle.ts       # RAF-based render throttling
+        ├── lib/
+        │   ├── protocol.ts          # TypeScript binary frame decoder (matches Rust)
+        │   ├── orderbook.ts         # OrderBook data structure in TypeScript
+        │   ├── constants.ts         # Symbols, frame types, config
+        │   └── utils.ts             # Number formatting, color utilities
+        └── types/
+            └── market.ts            # TypeScript type definitions
+```
+
+---
+
+## 3. TECHNOLOGY STACK — FINAL DECISIONS
+
+### Backend (engine/)
+
+| Component | Technology | Reason |
+|-----------|-----------|--------|
+| Language | **Rust (stable)** | Zero GC pauses, memory safety, fastest single-thread perf |
+| Async runtime | **tokio** | Industry standard async for Rust |
+| WebSocket | **tokio-tungstenite** | Async WebSocket over tokio |
+| HTTP/REST | **axum** | Ergonomic, tokio-native HTTP framework |
+| Serialization (REST) | **serde_json** | Only for REST endpoints, never for WS |
+| Binary encoding | **Custom (byteorder crate)** | Hand-rolled binary protocol, zero overhead |
+| Random/simulation | **rand** | GBM simulation |
+| Logging | **tracing + tracing-subscriber** | Structured logging |
+| CORS | **tower-http** | CORS middleware for axum |
+
+### Frontend (terminal/)
+
+| Component | Technology | Reason |
+|-----------|-----------|--------|
+| Framework | **Next.js 14 (App Router)** | Server components for layout, client for canvas |
+| Language | **TypeScript** | Type safety for binary protocol |
+| Styling | **Tailwind CSS + CSS Variables** | Utility classes + custom design tokens |
+| Canvas rendering | **HTML5 Canvas 2D API** | Order book, trade tape (no DOM thrashing) |
+| Chart rendering | **HTML5 Canvas 2D API** | Candlestick chart (WebGL is overkill for this scope) |
+| WebSocket client | **Native browser WebSocket** | No library needed |
+| State management | **useRef + useReducer** | Refs for canvas state, reducer for metadata |
+| Fonts | **Google Fonts CDN** | Playfair Display (serif headers) + JetBrains Mono (data) |
+
+---
+
+## 4. BACKEND: RUST MATCHING ENGINE
+
+### 4.1 `engine/Cargo.toml`
+
+```toml
+[package]
+name = "tartarus-engine"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "tartarus"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.21"
+tungstenite = "0.21"
+axum = { version = "0.7", features = ["ws"] }
+tower-http = { version = "0.5", features = ["cors"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.8"
+rand_distr = "0.4"
+byteorder = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
+tokio-stream = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+```
+
+---
+
+### 4.2 `engine/src/orderbook/types.rs`
+
+This file defines all core data types. **Every struct must be `Copy` or `Clone` where possible for zero-allocation paths.**
+
+```rust
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Unique order identifier — u64 for compact binary encoding
+pub type OrderId = u64;
+
+/// Price is stored as integer (price * 100) to avoid floating-point errors
+/// e.g., $142.57 is stored as 14257
+pub type Price = u64;
+
+/// Quantity in base units (shares or tokens * 1000 for crypto)
+pub type Quantity = u64;
+
+/// Nanosecond timestamp
+pub type Timestamp = u64;
+
+pub fn now_ns() -> Timestamp {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Buy = 0,
+    Sell = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderType {
+    Limit = 0,
+    Market = 1,
+    Cancel = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderStatus {
+    Open,
+    PartiallyFilled,
+    Filled,
+    Cancelled,
+}
+
+/// A single order in the system
+#[derive(Debug, Clone)]
+pub struct Order {
+    pub id: OrderId,
+    pub symbol: [u8; 6],       // Fixed-size symbol, e.g. b"NVDA\0\0"
+    pub side: Side,
+    pub order_type: OrderType,
+    pub price: Price,           // 0 for market orders
+    pub quantity: Quantity,
+    pub filled_quantity: Quantity,
+    pub status: OrderStatus,
+    pub timestamp: Timestamp,
+}
+
+impl Order {
+    pub fn new(
+        id: OrderId,
+        symbol: &str,
+        side: Side,
+        order_type: OrderType,
+        price: Price,
+        quantity: Quantity,
+    ) -> Self {
+        let mut sym = [0u8; 6];
+        let bytes = symbol.as_bytes();
+        let len = bytes.len().min(6);
+        sym[..len].copy_from_slice(&bytes[..len]);
+
+        Order {
+            id,
+            symbol: sym,
+            side,
+            order_type,
+            price,
+            quantity,
+            filled_quantity: 0,
+            status: OrderStatus::Open,
+            timestamp: now_ns(),
+        }
+    }
+
+    pub fn remaining(&self) -> Quantity {
+        self.quantity - self.filled_quantity
+    }
+
+    pub fn symbol_str(&self) -> &str {
+        let end = self.symbol.iter().position(|&b| b == 0).unwrap_or(6);
+        std::str::from_utf8(&self.symbol[..end]).unwrap_or("?")
+    }
+}
+
+/// A completed trade execution
+#[derive(Debug, Clone)]
+pub struct Trade {
+    pub id: u64,
+    pub symbol: [u8; 6],
+    pub buy_order_id: OrderId,
+    pub sell_order_id: OrderId,
+    pub price: Price,
+    pub quantity: Quantity,
+    pub timestamp: Timestamp,
+    pub aggressor_side: Side,  // which side was the taker
+}
+
+/// A price level update (for broadcasting LOB snapshots)
+#[derive(Debug, Clone)]
+pub struct PriceLevelUpdate {
+    pub symbol: [u8; 6],
+    pub side: Side,
+    pub price: Price,
+    pub quantity: Quantity,     // 0 means this level was removed
+    pub level_count: u32,       // number of orders at this level
+    pub timestamp: Timestamp,
+}
+```
+
+---
+
+### 4.3 `engine/src/orderbook/level.rs`
+
+A `PriceLevel` holds all orders queued at a single price point. This is a FIFO queue (price-time priority).
+
+```rust
+use super::types::*;
+use std::collections::VecDeque;
+
+/// All orders at a single price level (FIFO queue)
+#[derive(Debug, Default)]
+pub struct PriceLevel {
+    pub price: Price,
+    pub orders: VecDeque<Order>,
+    pub total_quantity: Quantity,
+}
+
+impl PriceLevel {
+    pub fn new(price: Price) -> Self {
+        PriceLevel {
+            price,
+            orders: VecDeque::new(),
+            total_quantity: 0,
+        }
+    }
+
+    pub fn add_order(&mut self, order: Order) {
+        self.total_quantity += order.remaining();
+        self.orders.push_back(order);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.orders.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.orders.len()
+    }
+}
+```
+
+---
+
+### 4.4 `engine/src/orderbook/book.rs`
+
+The **Limit Order Book** — the core data structure. Uses `BTreeMap` for price-sorted levels.
+
+```rust
+use super::types::*;
+use super::level::PriceLevel;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_ORDER_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_TRADE_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_order_id() -> OrderId {
+    NEXT_ORDER_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+pub fn next_trade_id() -> u64 {
+    NEXT_TRADE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The Limit Order Book for a single symbol.
+///
+/// Data structures:
+/// - `bids`: BTreeMap<Price, PriceLevel> — buy side, highest price = best bid
+/// - `asks`: BTreeMap<Price, PriceLevel> — sell side, lowest price = best ask
+/// - `order_map`: HashMap<OrderId, (Side, Price)> — for O(1) cancellation lookup
+///
+/// Price priority: bids sorted descending, asks sorted ascending.
+/// Time priority: within a level, FIFO (VecDeque).
+pub struct LimitOrderBook {
+    pub symbol: String,
+    /// Buy side: we iterate in reverse (highest price first)
+    pub bids: BTreeMap<Price, PriceLevel>,
+    /// Sell side: we iterate in ascending order (lowest price first)  
+    pub asks: BTreeMap<Price, PriceLevel>,
+    /// O(1) lookup for cancellations: order_id → (side, price)
+    pub order_map: HashMap<OrderId, (Side, Price)>,
+    /// Monotonically increasing sequence number
+    pub sequence: u64,
+}
+
+impl LimitOrderBook {
+    pub fn new(symbol: &str) -> Self {
+        LimitOrderBook {
+            symbol: symbol.to_string(),
+            bids: BTreeMap::new(),
+            asks: BTreeMap::new(),
+            order_map: HashMap::new(),
+            sequence: 0,
+        }
+    }
+
+    pub fn best_bid(&self) -> Option<Price> {
+        self.bids.keys().next_back().copied()
+    }
+
+    pub fn best_ask(&self) -> Option<Price> {
+        self.asks.keys().next().copied()
+    }
+
+    pub fn spread(&self) -> Option<Price> {
+        match (self.best_bid(), self.best_ask()) {
+            (Some(bid), Some(ask)) if ask > bid => Some(ask - bid),
+            _ => None,
+        }
+    }
+
+    pub fn mid_price(&self) -> Option<Price> {
+        match (self.best_bid(), self.best_ask()) {
+            (Some(bid), Some(ask)) => Some((bid + ask) / 2),
+            _ => None,
+        }
+    }
+
+    /// Add a limit order to the book WITHOUT matching (used for resting orders)
+    pub fn add_limit_order(&mut self, order: Order) {
+        let price = order.price;
+        let side = order.side;
+        let id = order.id;
+
+        self.order_map.insert(id, (side, price));
+
+        match side {
+            Side::Buy => {
+                self.bids
+                    .entry(price)
+                    .or_insert_with(|| PriceLevel::new(price))
+                    .add_order(order);
+            }
+            Side::Sell => {
+                self.asks
+                    .entry(price)
+                    .or_insert_with(|| PriceLevel::new(price))
+                    .add_order(order);
+            }
+        }
+        self.sequence += 1;
+    }
+
+    /// Cancel an order by ID. Returns true if found and cancelled.
+    pub fn cancel_order(&mut self, order_id: OrderId) -> bool {
+        if let Some((side, price)) = self.order_map.remove(&order_id) {
+            let book_side = match side {
+                Side::Buy => &mut self.bids,
+                Side::Sell => &mut self.asks,
+            };
+            if let Some(level) = book_side.get_mut(&price) {
+                if let Some(pos) = level.orders.iter().position(|o| o.id == order_id) {
+                    let removed = level.orders.remove(pos).unwrap();
+                    level.total_quantity -= removed.remaining();
+                    if level.is_empty() {
+                        book_side.remove(&price);
+                    }
+                    self.sequence += 1;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Get top N bid levels for display
+    pub fn top_bids(&self, n: usize) -> Vec<(Price, Quantity, usize)> {
+        self.bids
+            .iter()
+            .rev()
+            .take(n)
+            .map(|(p, l)| (*p, l.total_quantity, l.len()))
+            .collect()
+    }
+
+    /// Get top N ask levels for display
+    pub fn top_asks(&self, n: usize) -> Vec<(Price, Quantity, usize)> {
+        self.asks
+            .iter()
+            .take(n)
+            .map(|(p, l)| (*p, l.total_quantity, l.len()))
+            .collect()
+    }
+
+    /// Total number of orders in the book
+    pub fn order_count(&self) -> usize {
+        self.order_map.len()
+    }
+}
+```
+
+---
+
+### 4.5 `engine/src/orderbook/matching.rs`
+
+**The matching engine** — the most critical piece. Processes incoming orders against the book.
+
+```rust
+use super::book::*;
+use super::types::*;
+
+pub struct MatchResult {
+    pub trades: Vec<Trade>,
+    pub remaining_order: Option<Order>,  // if partially filled or unmatched market
+    pub cancelled: bool,
+}
+
+/// The core matching function.
+///
+/// Algorithm:
+/// 1. If CANCEL order → cancel and return
+/// 2. If MARKET order → match aggressively against the book, no resting
+/// 3. If LIMIT order:
+///    a. Try to match against the opposite side (crossing orders)
+///    b. Any unfilled remainder rests on the book
+///
+/// Execution priority: PRICE then TIME (FIFO within a price level)
+pub fn process_order(book: &mut LimitOrderBook, mut order: Order) -> MatchResult {
+    let mut trades = Vec::new();
+
+    // Handle cancel
+    if order.order_type == OrderType::Cancel {
+        let cancelled = book.cancel_order(order.id);
+        return MatchResult { trades, remaining_order: None, cancelled };
+    }
+
+    // Determine which side of the book we match against
+    let is_buy = order.side == Side::Buy;
+
+    loop {
+        if order.remaining() == 0 {
+            break;
+        }
+
+        // For a BUY order, we match against the best ASK (lowest ask)
+        // For a SELL order, we match against the best BID (highest bid)
+        let best_opposing_price = if is_buy {
+            book.asks.keys().next().copied()
+        } else {
+            book.bids.keys().next_back().copied()
+        };
+
+        let opposing_price = match best_opposing_price {
+            Some(p) => p,
+            None => break, // Book is empty on opposing side
+        };
+
+        // Price crossing check (only for limit orders)
+        if order.order_type == OrderType::Limit {
+            let crosses = if is_buy {
+                order.price >= opposing_price  // buyer willing to pay >= best ask
+            } else {
+                order.price <= opposing_price  // seller willing to sell <= best bid
+            };
+            if !crosses {
+                break; // No crossing, order rests on book
+            }
+        }
+
+        // Execute against this price level
+        let opposing_book = if is_buy { &mut book.asks } else { &mut book.bids };
+
+        if let Some(level) = opposing_book.get_mut(&opposing_price) {
+            while !level.orders.is_empty() && order.remaining() > 0 {
+                let passive = level.orders.front_mut().unwrap();
+
+                let fill_qty = order.remaining().min(passive.remaining());
+                let fill_price = passive.price; // passive order's price is execution price
+
+                // Update quantities
+                order.filled_quantity += fill_qty;
+                passive.filled_quantity += fill_qty;
+                level.total_quantity -= fill_qty;
+
+                let trade = Trade {
+                    id: next_trade_id(),
+                    symbol: order.symbol,
+                    buy_order_id: if is_buy { order.id } else { passive.id },
+                    sell_order_id: if is_buy { passive.id } else { order.id },
+                    price: fill_price,
+                    quantity: fill_qty,
+                    timestamp: now_ns(),
+                    aggressor_side: order.side,
+                };
+                trades.push(trade);
+
+                // Remove passive order from book if fully filled
+                if passive.remaining() == 0 {
+                    let filled_id = passive.id;
+                    level.orders.pop_front();
+                    book.order_map.remove(&filled_id);
+                }
+            }
+
+            // Remove empty price level
+            if level.is_empty() {
+                let price = opposing_price;
+                if is_buy {
+                    book.asks.remove(&price);
+                } else {
+                    book.bids.remove(&price);
+                }
+            }
+        }
+    }
+
+    // For limit orders with remaining quantity, rest on the book
+    let remaining_order = if order.remaining() > 0 && order.order_type == OrderType::Limit {
+        book.add_limit_order(order.clone());
+        Some(order)
+    } else {
+        None
+    };
+
+    book.sequence += 1;
+
+    MatchResult { trades, remaining_order, cancelled: false }
+}
+```
+
+---
+
+### 4.6 `engine/src/simulator/gbm.rs`
+
+**Geometric Brownian Motion** — the mathematical model used by Black-Scholes. Generates realistic-looking price paths.
+
+```rust
+use rand::Rng;
+use rand_distr::{Distribution, Normal};
+
+/// GBM price simulator for a single asset.
+///
+/// Formula: dS = S * (μ * dt + σ * sqrt(dt) * Z)
+/// where Z ~ N(0, 1), μ = drift, σ = volatility
+pub struct GbmSimulator {
+    pub price: f64,           // current price
+    pub drift: f64,           // μ (annualized, e.g. 0.05 for 5% annual drift)
+    pub volatility: f64,      // σ (annualized, e.g. 0.3 for 30% volatility)
+    pub dt: f64,              // time step in years (1 second = 1/(252*6.5*3600))
+    normal: Normal<f64>,
+}
+
+impl GbmSimulator {
+    /// Create a new GBM simulator
+    /// dt_seconds: how often we step (e.g. 0.01 for 10ms steps)
+    pub fn new(initial_price: f64, drift: f64, volatility: f64, dt_seconds: f64) -> Self {
+        // Convert dt from seconds to years (trading year = 252 days * 6.5 hours)
+        let dt = dt_seconds / (252.0 * 6.5 * 3600.0);
+        GbmSimulator {
+            price: initial_price,
+            drift,
+            volatility,
+            dt,
+            normal: Normal::new(0.0, 1.0).unwrap(),
+        }
+    }
+
+    /// Step the simulation forward by one dt
+    pub fn step(&mut self, rng: &mut impl Rng) -> f64 {
+        let z = self.normal.sample(rng);
+        let drift_component = (self.drift - 0.5 * self.volatility * self.volatility) * self.dt;
+        let diffusion_component = self.volatility * self.dt.sqrt() * z;
+        self.price *= (drift_component + diffusion_component).exp();
+        // Clamp to prevent degenerate prices
+        self.price = self.price.max(0.01);
+        self.price
+    }
+
+    /// Price as integer (price * 100, in cents)
+    pub fn price_as_int(&self) -> u64 {
+        (self.price * 100.0).round() as u64
+    }
+}
+```
+
+---
+
+### 4.7 `engine/src/simulator/bots.rs`
+
+Synthetic market participants that drive order flow.
+
+```rust
+use crate::orderbook::types::*;
+use crate::orderbook::book::next_order_id;
+use rand::Rng;
+
+pub enum BotType {
+    MarketMaker,      // Quotes bid and ask around mid, earns the spread
+    MomentumTrader,   // Chases price moves
+    NoiseTrader,      // Random order submission
+    Institutional,    // Large block orders, infrequent
+}
+
+/// Generate a batch of synthetic orders from a "market maker" bot.
+/// Market makers post both sides of the book around the mid price.
+pub fn market_maker_orders(
+    symbol: &str,
+    mid_price: u64,
+    spread_ticks: u64,
+    tick_size: u64,
+    rng: &mut impl Rng,
+) -> Vec<Order> {
+    let mut orders = Vec::new();
+    let half_spread = spread_ticks * tick_size / 2;
+    let num_levels = rng.gen_range(3..8usize);
+
+    for i in 0..num_levels {
+        let offset = (i as u64 + 1) * tick_size;
+        let bid_price = mid_price.saturating_sub(half_spread + offset);
+        let ask_price = mid_price + half_spread + offset;
+
+        // Quantity decreases as we move away from mid
+        let qty_base = rng.gen_range(100u64..500u64);
+        let qty_factor = (num_levels - i) as u64;
+        let qty = (qty_base * qty_factor) / num_levels as u64;
+
+        if bid_price > 0 {
+            orders.push(Order::new(
+                next_order_id(), symbol, Side::Buy, OrderType::Limit, bid_price, qty
+            ));
+        }
+        orders.push(Order::new(
+            next_order_id(), symbol, Side::Sell, OrderType::Limit, ask_price, qty
+        ));
+    }
+    orders
+}
+
+/// Momentum trader: takes liquidity aggressively when price moves
+pub fn momentum_orders(
+    symbol: &str,
+    price: u64,
+    price_prev: u64,
+    rng: &mut impl Rng,
+) -> Vec<Order> {
+    let mut orders = Vec::new();
+
+    // Only trade if price moved significantly (> 0.1%)
+    let move_bps = if price > price_prev {
+        ((price - price_prev) * 10000) / price_prev
+    } else {
+        ((price_prev - price) * 10000) / price_prev
+    };
+
+    if move_bps < 5 || rng.gen_bool(0.7) {
+        return orders;
+    }
+
+    let side = if price > price_prev { Side::Buy } else { Side::Sell };
+    let qty = rng.gen_range(50u64..300u64);
+
+    // Market order to chase the move
+    orders.push(Order::new(
+        next_order_id(), symbol, side, OrderType::Market, 0, qty
+    ));
+
+    orders
+}
+
+/// Noise trader: completely random order submissions and cancellations
+pub fn noise_orders(
+    symbol: &str,
+    mid_price: u64,
+    tick_size: u64,
+    rng: &mut impl Rng,
+) -> Vec<Order> {
+    let mut orders = Vec::new();
+
+    if rng.gen_bool(0.3) {
+        let side = if rng.gen_bool(0.5) { Side::Buy } else { Side::Sell };
+        let price_offset = rng.gen_range(0u64..20) * tick_size;
+        let price = if side == Side::Buy {
+            mid_price.saturating_sub(price_offset)
+        } else {
+            mid_price + price_offset
+        };
+        let qty = rng.gen_range(10u64..200u64);
+
+        if price > 0 {
+            orders.push(Order::new(
+                next_order_id(), symbol, side, OrderType::Limit, price, qty
+            ));
+        }
+    }
+    orders
+}
+
+/// Institutional: occasional large market orders
+pub fn institutional_orders(
+    symbol: &str,
+    mid_price: u64,
+    rng: &mut impl Rng,
+) -> Vec<Order> {
+    let mut orders = Vec::new();
+
+    // 2% chance per tick of a large order
+    if rng.gen_bool(0.02) {
+        let side = if rng.gen_bool(0.5) { Side::Buy } else { Side::Sell };
+        let qty = rng.gen_range(1000u64..10000u64);
+        // Use limit with aggressive price (limit order that acts like market)
+        let price = if side == Side::Buy {
+            mid_price + 500  // willing to pay up to $5 above mid
+        } else {
+            mid_price.saturating_sub(500)
+        };
+
+        orders.push(Order::new(
+            next_order_id(), symbol, side, OrderType::Limit, price, qty
+        ));
+    }
+    orders
+}
+```
+
+---
+
+### 4.8 `engine/src/simulator/market.rs`
+
+The top-level market simulation coordinator.
+
+```rust
+use crate::orderbook::book::LimitOrderBook;
+use crate::orderbook::types::*;
+use crate::orderbook::matching::process_order;
+use crate::simulator::gbm::GbmSimulator;
+use crate::simulator::bots::*;
+use rand::SeedableRng;
+use rand::rngs::SmallRng;
+use std::collections::HashMap;
+
+pub struct SymbolConfig {
+    pub symbol: &'static str,
+    pub initial_price: f64,
+    pub volatility: f64,
+    pub drift: f64,
+    pub tick_size: u64,        // minimum price increment in cents
+    pub lot_size: u64,         // minimum order quantity
+}
+
+/// All symbols we simulate
+pub const SYMBOLS: &[SymbolConfig] = &[
+    SymbolConfig { symbol: "NVDA",  initial_price: 875.00,  volatility: 0.55, drift: 0.15,  tick_size: 1,   lot_size: 1   },
+    SymbolConfig { symbol: "AAPL",  initial_price: 192.50,  volatility: 0.28, drift: 0.08,  tick_size: 1,   lot_size: 1   },
+    SymbolConfig { symbol: "TSLA",  initial_price: 245.00,  volatility: 0.70, drift: -0.05, tick_size: 1,   lot_size: 1   },
+    SymbolConfig { symbol: "BTC",   initial_price: 67420.00, volatility: 0.80, drift: 0.20, tick_size: 100, lot_size: 1   },
+    SymbolConfig { symbol: "ETH",   initial_price: 3520.00, volatility: 0.75, drift: 0.18,  tick_size: 10,  lot_size: 1   },
+    SymbolConfig { symbol: "SPX",   initial_price: 5340.00, volatility: 0.18, drift: 0.07,  tick_size: 5,   lot_size: 1   },
+];
+
+pub struct Market {
+    pub books: HashMap<String, LimitOrderBook>,
+    pub simulators: HashMap<String, GbmSimulator>,
+    pub prev_prices: HashMap<String, u64>,
+    pub tick_counts: HashMap<String, u64>,
+    rng: SmallRng,
+}
+
+impl Market {
+    pub fn new() -> Self {
+        let mut books = HashMap::new();
+        let mut simulators = HashMap::new();
+        let mut prev_prices = HashMap::new();
+        let mut tick_counts = HashMap::new();
+
+        for cfg in SYMBOLS {
+            books.insert(cfg.symbol.to_string(), LimitOrderBook::new(cfg.symbol));
+            simulators.insert(
+                cfg.symbol.to_string(),
+                GbmSimulator::new(cfg.initial_price, cfg.drift, cfg.volatility, 0.001),
+            );
+            prev_prices.insert(cfg.symbol.to_string(), (cfg.initial_price * 100.0) as u64);
+            tick_counts.insert(cfg.symbol.to_string(), 0);
+        }
+
+        Market {
+            books,
+            simulators,
+            prev_prices,
+            tick_counts,
+            rng: SmallRng::from_entropy(),
+        }
+    }
+
+    /// Run one simulation tick for a given symbol.
+    /// Returns (trades, updated_price_levels)
+    pub fn tick(&mut self, symbol: &str) -> (Vec<Trade>, Vec<PriceLevelUpdate>) {
+        let mut all_trades = Vec::new();
+        let mut all_updates = Vec::new();
+
+        let sim = self.simulators.get_mut(symbol).unwrap();
+        let new_price = sim.step(&mut self.rng);
+        let new_price_int = sim.price_as_int();
+        let prev_price_int = *self.prev_prices.get(symbol).unwrap();
+
+        // Find config for this symbol
+        let cfg = SYMBOLS.iter().find(|c| c.symbol == symbol).unwrap();
+        let tick_size = cfg.tick_size;
+
+        let book = self.books.get_mut(symbol).unwrap();
+
+        // Generate orders from each bot type
+        let mut new_orders = Vec::new();
+        new_orders.extend(market_maker_orders(symbol, new_price_int, 3, tick_size, &mut self.rng));
+        new_orders.extend(momentum_orders(symbol, new_price_int, prev_price_int, &mut self.rng));
+        new_orders.extend(noise_orders(symbol, new_price_int, tick_size, &mut self.rng));
+        new_orders.extend(institutional_orders(symbol, new_price_int, &mut self.rng));
+
+        // Occasionally cancel random old orders to keep book from bloating
+        let cancel_rate = 0.1f64;
+        if self.rng.gen_bool(cancel_rate) {
+            let all_ids: Vec<u64> = book.order_map.keys().copied().collect();
+            if !all_ids.is_empty() {
+                let idx = self.rng.gen_range(0..all_ids.len());
+                let cancel_id = all_ids[idx];
+                book.cancel_order(cancel_id);
+            }
+        }
+
+        // Process all new orders through the matching engine
+        for order in new_orders {
+            let result = process_order(book, order);
+            all_trades.extend(result.trades);
+        }
+
+        // Build price level updates for the top of book
+        let sym_bytes = {
+            let mut b = [0u8; 6];
+            let s = symbol.as_bytes();
+            b[..s.len().min(6)].copy_from_slice(&s[..s.len().min(6)]);
+            b
+        };
+
+        let ts = now_ns();
+
+        for (price, qty, count) in book.top_bids(20) {
+            all_updates.push(PriceLevelUpdate {
+                symbol: sym_bytes,
+                side: Side::Buy,
+                price,
+                quantity: qty,
+                level_count: count as u32,
+                timestamp: ts,
+            });
+        }
+        for (price, qty, count) in book.top_asks(20) {
+            all_updates.push(PriceLevelUpdate {
+                symbol: sym_bytes,
+                side: Side::Sell,
+                price,
+                quantity: qty,
+                level_count: count as u32,
+                timestamp: ts,
+            });
+        }
+
+        *self.prev_prices.get_mut(symbol).unwrap() = new_price_int;
+        *self.tick_counts.get_mut(symbol).unwrap() += 1;
+
+        (all_trades, all_updates)
+    }
+
+    pub fn get_snapshot(&self, symbol: &str) -> Option<(Vec<(Price, Quantity, usize)>, Vec<(Price, Quantity, usize)>)> {
+        self.books.get(symbol).map(|b| (b.top_bids(40), b.top_asks(40)))
+    }
+
+    pub fn get_mid_price(&self, symbol: &str) -> Option<u64> {
+        self.books.get(symbol)?.mid_price()
+    }
+}
+```
+
+---
+
+### 4.9 `engine/src/protocol/encoder.rs`
+
+**Binary frame encoder.** All WebSocket messages to clients use this format (see Section 6 for full spec).
+
+```rust
+use crate::orderbook::types::*;
+use byteorder::{BigEndian, WriteBytesExt};
+use std::io::Write;
+
+// Frame type constants — 1 byte header
+pub const FRAME_TRADE: u8         = 0x01;
+pub const FRAME_LOB_UPDATE: u8    = 0x02;
+pub const FRAME_TICKER: u8        = 0x03;
+pub const FRAME_SNAPSHOT: u8      = 0x04;
+pub const FRAME_HEARTBEAT: u8     = 0x05;
+pub const FRAME_METRICS: u8       = 0x06;
+
+/// Encode a Trade event into binary frame
+/// Layout: [0x01][symbol:6][buy_id:8][sell_id:8][price:8][qty:8][ts:8][side:1] = 48 bytes
+pub fn encode_trade(trade: &Trade) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(49);
+    buf.write_u8(FRAME_TRADE).unwrap();
+    buf.write_all(&trade.symbol).unwrap();
+    buf.write_u64::<BigEndian>(trade.buy_order_id).unwrap();
+    buf.write_u64::<BigEndian>(trade.sell_order_id).unwrap();
+    buf.write_u64::<BigEndian>(trade.price).unwrap();
+    buf.write_u64::<BigEndian>(trade.quantity).unwrap();
+    buf.write_u64::<BigEndian>(trade.timestamp).unwrap();
+    buf.write_u8(trade.aggressor_side as u8).unwrap();
+    buf
+}
+
+/// Encode a LOB (Limit Order Book) price level update
+/// Layout: [0x02][symbol:6][side:1][price:8][qty:8][count:4][ts:8] = 36 bytes
+pub fn encode_lob_update(update: &PriceLevelUpdate) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(36);
+    buf.write_u8(FRAME_LOB_UPDATE).unwrap();
+    buf.write_all(&update.symbol).unwrap();
+    buf.write_u8(update.side as u8).unwrap();
+    buf.write_u64::<BigEndian>(update.price).unwrap();
+    buf.write_u64::<BigEndian>(update.quantity).unwrap();
+    buf.write_u32::<BigEndian>(update.level_count).unwrap();
+    buf.write_u64::<BigEndian>(update.timestamp).unwrap();
+    buf
+}
+
+/// Encode a ticker update (just the latest price, bid, ask)
+/// Layout: [0x03][symbol:6][price:8][bid:8][ask:8][ts:8] = 39 bytes
+pub fn encode_ticker(symbol: &[u8; 6], price: u64, bid: u64, ask: u64, ts: u64) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(39);
+    buf.write_u8(FRAME_TICKER).unwrap();
+    buf.write_all(symbol).unwrap();
+    buf.write_u64::<BigEndian>(price).unwrap();
+    buf.write_u64::<BigEndian>(bid).unwrap();
+    buf.write_u64::<BigEndian>(ask).unwrap();
+    buf.write_u64::<BigEndian>(ts).unwrap();
+    buf
+}
+
+/// Encode a heartbeat frame with server timestamp and metrics
+/// Layout: [0x05][ts:8][orders_per_sec:8][total_trades:8] = 25 bytes
+pub fn encode_heartbeat(ts: u64, orders_per_sec: u64, total_trades: u64) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(25);
+    buf.write_u8(FRAME_HEARTBEAT).unwrap();
+    buf.write_u64::<BigEndian>(ts).unwrap();
+    buf.write_u64::<BigEndian>(orders_per_sec).unwrap();
+    buf.write_u64::<BigEndian>(total_trades).unwrap();
+    buf
+}
+
+/// Encode a snapshot response: multiple LOB levels in one frame
+/// Layout: [0x04][symbol:6][bid_count:2][ask_count:2] then N * [side:1][price:8][qty:8]
+pub fn encode_snapshot(
+    symbol: &[u8; 6],
+    bids: &[(u64, u64, usize)],
+    asks: &[(u64, u64, usize)],
+) -> Vec<u8> {
+    let capacity = 11 + (bids.len() + asks.len()) * 17;
+    let mut buf = Vec::with_capacity(capacity);
+    buf.write_u8(FRAME_SNAPSHOT).unwrap();
+    buf.write_all(symbol).unwrap();
+    buf.write_u16::<BigEndian>(bids.len() as u16).unwrap();
+    buf.write_u16::<BigEndian>(asks.len() as u16).unwrap();
+    for (price, qty, _) in bids {
+        buf.write_u8(0).unwrap(); // Buy
+        buf.write_u64::<BigEndian>(*price).unwrap();
+        buf.write_u64::<BigEndian>(*qty).unwrap();
+    }
+    for (price, qty, _) in asks {
+        buf.write_u8(1).unwrap(); // Sell
+        buf.write_u64::<BigEndian>(*price).unwrap();
+        buf.write_u64::<BigEndian>(*qty).unwrap();
+    }
+    buf
+}
+```
+
+---
+
+### 4.10 `engine/src/server/broadcast.rs`
+
+Multi-client broadcast using tokio channels.
+
+```rust
+use tokio::sync::broadcast;
+use bytes::Bytes;
+
+/// Maximum messages in the broadcast channel buffer.
+/// If a client falls too far behind, they'll get a lag error and reconnect.
+const CHANNEL_CAPACITY: usize = 8192;
+
+#[derive(Clone)]
+pub struct Broadcaster {
+    sender: broadcast::Sender<Bytes>,
+}
+
+impl Broadcaster {
+    pub fn new() -> Self {
+        let (sender, _) = broadcast::channel(CHANNEL_CAPACITY);
+        Broadcaster { sender }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Bytes> {
+        self.sender.subscribe()
+    }
+
+    /// Broadcast binary frame to all connected clients.
+    /// If no subscribers, this is a no-op.
+    pub fn broadcast(&self, data: Vec<u8>) {
+        let bytes = Bytes::from(data);
+        // Ignore send errors (no subscribers is OK)
+        let _ = self.sender.send(bytes);
+    }
+
+    pub fn receiver_count(&self) -> usize {
+        self.sender.receiver_count()
+    }
+}
+```
+
+---
+
+### 4.11 `engine/src/server/ws_handler.rs`
+
+WebSocket connection handler.
+
+```rust
+use axum::{
+    extract::{ws::{WebSocket, WebSocketUpgrade, Message}, State},
+    response::Response,
+};
+use futures_util::{StreamExt, SinkExt};
+use tokio::sync::broadcast;
+use bytes::Bytes;
+use std::sync::Arc;
+
+use crate::server::broadcast::Broadcaster;
+
+pub async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(broadcaster): State<Arc<Broadcaster>>,
+) -> Response {
+    ws.on_upgrade(move |socket| handle_socket(socket, broadcaster))
+}
+
+async fn handle_socket(socket: WebSocket, broadcaster: Arc<Broadcaster>) {
+    let mut receiver = broadcaster.subscribe();
+    let (mut ws_sender, mut ws_receiver) = socket.split();
+
+    // Task 1: Receive messages from client (order submissions, subscriptions)
+    let recv_task = tokio::spawn(async move {
+        while let Some(Ok(msg)) = ws_receiver.next().await {
+            match msg {
+                Message::Binary(data) => {
+                    // Handle client→server messages (order entry)
+                    // For now, just acknowledge
+                    tracing::debug!("Received client message: {} bytes", data.len());
+                }
+                Message::Close(_) => break,
+                Message::Ping(data) => {
+                    // Pong is handled automatically by tungstenite
+                    let _ = ws_sender.send(Message::Pong(data)).await;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    // Task 2: Forward broadcast frames to this client
+    loop {
+        match receiver.recv().await {
+            Ok(bytes) => {
+                if ws_sender.send(Message::Binary(bytes.to_vec())).await.is_err() {
+                    break; // Client disconnected
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                tracing::warn!("Client lagged {} messages behind", n);
+                // Continue — they'll just miss some frames
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+
+    recv_task.abort();
+}
+```
+
+---
+
+### 4.12 `engine/src/server/rest.rs`
+
+REST API for non-realtime operations (snapshots, order submission from frontend form).
+
+```rust
+use axum::{
+    extract::{Path, State},
+    response::Json,
+    http::StatusCode,
+};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio::sync::RwLock;
+
+use crate::simulator::market::{Market, SYMBOLS};
+
+pub type MarketState = Arc<RwLock<Market>>;
+
+#[derive(Serialize)]
+pub struct TickerInfo {
+    pub symbol: String,
+    pub mid_price: f64,    // price in dollars
+    pub bid: Option<f64>,
+    pub ask: Option<f64>,
+    pub spread: Option<f64>,
+    pub order_count: usize,
+}
+
+#[derive(Serialize)]
+pub struct SnapshotLevel {
+    pub price: f64,
+    pub quantity: u64,
+}
+
+#[derive(Serialize)]
+pub struct BookSnapshot {
+    pub symbol: String,
+    pub bids: Vec<SnapshotLevel>,
+    pub asks: Vec<SnapshotLevel>,
+    pub sequence: u64,
+}
+
+#[derive(Serialize)]
+pub struct SymbolList {
+    pub symbols: Vec<String>,
+}
+
+/// GET /api/symbols — list all available symbols
+pub async fn get_symbols() -> Json<SymbolList> {
+    Json(SymbolList {
+        symbols: SYMBOLS.iter().map(|s| s.symbol.to_string()).collect(),
+    })
+}
+
+/// GET /api/ticker/:symbol — current price info for a symbol
+pub async fn get_ticker(
+    Path(symbol): Path<String>,
+    State(market): State<MarketState>,
+) -> Result<Json<TickerInfo>, StatusCode> {
+    let market = market.read().await;
+    let book = market.books.get(&symbol).ok_or(StatusCode::NOT_FOUND)?;
+
+    Ok(Json(TickerInfo {
+        symbol: symbol.clone(),
+        mid_price: book.mid_price().unwrap_or(0) as f64 / 100.0,
+        bid: book.best_bid().map(|p| p as f64 / 100.0),
+        ask: book.best_ask().map(|p| p as f64 / 100.0),
+        spread: book.spread().map(|s| s as f64 / 100.0),
+        order_count: book.order_count(),
+    }))
+}
+
+/// GET /api/book/:symbol — full order book snapshot (top 40 levels)
+pub async fn get_book(
+    Path(symbol): Path<String>,
+    State(market): State<MarketState>,
+) -> Result<Json<BookSnapshot>, StatusCode> {
+    let market = market.read().await;
+    let book = market.books.get(&symbol).ok_or(StatusCode::NOT_FOUND)?;
+
+    Ok(Json(BookSnapshot {
+        symbol: symbol.clone(),
+        bids: book.top_bids(40).into_iter().map(|(p, q, _)| SnapshotLevel {
+            price: p as f64 / 100.0,
+            quantity: q,
+        }).collect(),
+        asks: book.top_asks(40).into_iter().map(|(p, q, _)| SnapshotLevel {
+            price: p as f64 / 100.0,
+            quantity: q,
+        }).collect(),
+        sequence: book.sequence,
+    }))
+}
+```
+
+---
+
+### 4.13 `engine/src/metrics.rs`
+
+Performance metrics tracking.
+
+```rust
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+#[derive(Default)]
+pub struct Metrics {
+    pub total_orders_processed: AtomicU64,
+    pub total_trades_executed: AtomicU64,
+    pub orders_this_second: AtomicU64,
+    pub last_reset_ns: AtomicU64,
+}
+
+impl Metrics {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn record_orders(&self, count: u64) {
+        self.total_orders_processed.fetch_add(count, Ordering::Relaxed);
+        self.orders_this_second.fetch_add(count, Ordering::Relaxed);
+    }
+
+    pub fn record_trades(&self, count: u64) {
+        self.total_trades_executed.fetch_add(count, Ordering::Relaxed);
+    }
+
+    pub fn get_and_reset_ops(&self) -> u64 {
+        self.orders_this_second.swap(0, Ordering::Relaxed)
+    }
+
+    pub fn total_trades(&self) -> u64 {
+        self.total_trades_executed.load(Ordering::Relaxed)
+    }
+}
+```
+
+---
+
+### 4.14 `engine/src/main.rs`
+
+The entry point — wires everything together.
+
+```rust
+mod orderbook;
+mod simulator;
+mod protocol;
+mod server;
+mod metrics;
+
+use axum::{
+    routing::get,
+    Router,
+    extract::State,
+};
+use tower_http::cors::{CorsLayer, Any};
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use tokio::time::{interval, Duration};
+use tracing::{info, warn};
+
+use crate::server::broadcast::Broadcaster;
+use crate::server::ws_handler::ws_handler;
+use crate::server::rest::*;
+use crate::simulator::market::{Market, SYMBOLS};
+use crate::protocol::encoder::*;
+use crate::metrics::Metrics;
+use crate::orderbook::types::now_ns;
+
+#[tokio::main]
+async fn main() {
+    // Initialize structured logging
+    tracing_subscriber::fmt()
+        .with_env_filter("tartarus=debug,info")
+        .init();
+
+    info!("╔══════════════════════════════════════╗");
+    info!("║       PROJECT TARTARUS ENGINE        ║");
+    info!("║     Dark Pool Matching Engine        ║");
+    info!("╚══════════════════════════════════════╝");
+
+    let broadcaster = Arc::new(Broadcaster::new());
+    let market = Arc::new(RwLock::new(Market::new()));
+    let metrics = Metrics::new();
+
+    // Pre-warm the order book with initial liquidity
+    {
+        let mut m = market.write().await;
+        info!("Pre-warming order books with initial liquidity...");
+        for cfg in SYMBOLS {
+            for _ in 0..50 {
+                m.tick(cfg.symbol);
+            }
+        }
+        info!("Order books initialized.");
+    }
+
+    // Spawn the market simulation loop
+    let sim_broadcaster = broadcaster.clone();
+    let sim_market = market.clone();
+    let sim_metrics = metrics.clone();
+
+    tokio::spawn(async move {
+        // Each symbol ticks at slightly different rates to create natural chaos
+        let mut symbol_intervals: Vec<(String, u64)> = SYMBOLS.iter()
+            .enumerate()
+            .map(|(i, s)| (s.symbol.to_string(), 10 + i as u64 * 3))  // 10-25ms per symbol
+            .collect();
+
+        let mut tick_counter: u64 = 0;
+        let mut interval_timer = interval(Duration::from_millis(5));
+
+        loop {
+            interval_timer.tick().await;
+            tick_counter += 1;
+
+            let mut m = sim_market.write().await;
+
+            for (sym, _) in &symbol_intervals {
+                let (trades, updates) = m.tick(sym);
+
+                // Encode and broadcast all updates
+                sim_metrics.record_orders(updates.len() as u64);
+                sim_metrics.record_trades(trades.len() as u64);
+
+                for trade in &trades {
+                    sim_broadcaster.broadcast(encode_trade(trade));
+                }
+
+                // Batch LOB updates (don't send all 40 levels every tick, just top 10)
+                for update in updates.iter().take(20) {
+                    sim_broadcaster.broadcast(encode_lob_update(update));
+                }
+
+                // Ticker update every tick
+                if let Some(mid) = m.get_mid_price(sym) {
+                    let book = m.books.get(sym).unwrap();
+                    let bid = book.best_bid().unwrap_or(0);
+                    let ask = book.best_ask().unwrap_or(0);
+                    let mut sym_bytes = [0u8; 6];
+                    let sb = sym.as_bytes();
+                    sym_bytes[..sb.len().min(6)].copy_from_slice(&sb[..sb.len().min(6)]);
+                    sim_broadcaster.broadcast(encode_ticker(&sym_bytes, mid, bid, ask, now_ns()));
+                }
+            }
+
+            // Heartbeat every second (every 200 ticks at 5ms)
+            if tick_counter % 200 == 0 {
+                let ops = sim_metrics.get_and_reset_ops();
+                let total = sim_metrics.total_trades();
+                sim_broadcaster.broadcast(encode_heartbeat(now_ns(), ops * 5, total));
+                // Note: ops * 5 because we get count per 200ms, multiply by 5 for per-second
+
+                info!(
+                    clients = sim_broadcaster.receiver_count(),
+                    orders_per_sec = ops * 5,
+                    total_trades = total,
+                    "Engine heartbeat"
+                );
+            }
+        }
+    });
+
+    // Build the Axum HTTP/WS server
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    let app = Router::new()
+        // WebSocket endpoint
+        .route("/ws", get(ws_handler))
+        // REST endpoints
+        .route("/api/symbols", get(get_symbols))
+        .route("/api/ticker/:symbol", get(get_ticker))
+        .route("/api/book/:symbol", get(get_book))
+        .layer(cors)
+        .with_state(broadcaster)
+        // Add market state for REST routes
+        ;
+
+    // Note: axum doesn't support multiple state types directly without merging.
+    // We use a workaround: wrap both in a tuple or use extension layer.
+    // For simplicity, we rebuild with market state attached to REST routes separately.
+    
+    // Rebuild with proper state routing
+    let rest_router = Router::new()
+        .route("/api/symbols", get(get_symbols))
+        .route("/api/ticker/:symbol", get(get_ticker))
+        .route("/api/book/:symbol", get(get_book))
+        .with_state(market.clone());
+
+    let ws_router = Router::new()
+        .route("/ws", get(ws_handler))
+        .with_state(broadcaster.clone());
+
+    let app = Router::new()
+        .merge(rest_router)
+        .merge(ws_router)
+        .layer(cors);
+
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await.unwrap();
+    info!("🏛️  TARTARUS engine listening on http://0.0.0.0:8080");
+    info!("📡  WebSocket feed at ws://localhost:8080/ws");
+    info!("🔌  REST API at http://localhost:8080/api/");
+
+    axum::serve(listener, app).await.unwrap();
+}
+```
+
+---
+
+## 5. FRONTEND: NEXT.JS TERMINAL
+
+### 5.1 `terminal/package.json`
+
+```json
+{
+  "name": "tartarus-terminal",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "next": "14.2.3",
+    "react": "^18",
+    "react-dom": "^18"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "autoprefixer": "^10.0.1",
+    "postcss": "^8",
+    "tailwindcss": "^3.3.0",
+    "typescript": "^5"
+  }
+}
+```
+
+---
+
+### 5.2 `terminal/next.config.js`
+
+```javascript
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  // Disable strict mode to avoid double-effects in development (canvas issues)
+  reactStrictMode: false,
+  
+  // Allow proxying to Rust backend
+  async rewrites() {
+    return [
+      {
+        source: '/engine/:path*',
+        destination: 'http://localhost:8080/:path*',
+      },
+    ];
+  },
+};
+
+module.exports = nextConfig;
+```
+
+---
+
+### 5.3 `terminal/tailwind.config.js`
+
+```javascript
+/** @type {import('tailwindcss').Config} */
+module.exports = {
+  content: [
+    './src/pages/**/*.{js,ts,jsx,tsx,mdx}',
+    './src/components/**/*.{js,ts,jsx,tsx,mdx}',
+    './src/app/**/*.{js,ts,jsx,tsx,mdx}',
+  ],
+  theme: {
+    extend: {
+      fontFamily: {
+        'display': ['"Playfair Display"', 'Georgia', 'serif'],
+        'body': ['"EB Garamond"', 'Georgia', 'serif'],
+        'mono': ['"JetBrains Mono"', '"Fira Code"', 'monospace'],
+        'label': ['"Cormorant Garamond"', 'Georgia', 'serif'],
+      },
+      colors: {
+        // Dark Pool color system
+        'void': '#050508',
+        'obsidian': '#0a0a10',
+        'slate-dark': '#0f0f18',
+        'panel': '#13131f',
+        'panel-light': '#1a1a2e',
+        'border': '#252535',
+        'border-light': '#35354a',
+        'gold': '#c8960c',
+        'gold-light': '#e8b84b',
+        'gold-dim': '#8b6510',
+        'crimson': '#8b1a1a',
+        'crimson-bright': '#c0392b',
+        'emerald-dark': '#0d3320',
+        'emerald': '#1a6640',
+        'emerald-bright': '#27ae60',
+        'text-primary': '#d4cfc4',
+        'text-secondary': '#8a8575',
+        'text-dim': '#4a4840',
+        'bid': '#1a6640',     // dark green
+        'bid-bright': '#27ae60',
+        'ask': '#6b1a1a',     // dark red
+        'ask-bright': '#e74c3c',
+      },
+      backgroundImage: {
+        'grain': "url(\"data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E\")",
+      },
+    },
+  },
+  plugins: [],
+};
+```
+
+---
+
+### 5.4 `terminal/src/app/globals.css`
+
+The entire aesthetic system lives here. This is the soul of the terminal.
+
+```css
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=EB+Garamond:ital,wght@0,400;0,500;1,400&family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300&family=JetBrains+Mono:wght@300;400;500;600&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ═══════════════════════════════════════════════
+   DESIGN TOKENS — TARTARUS DARK POOL TERMINAL
+   ═══════════════════════════════════════════════ */
+:root {
+  /* Background hierarchy */
+  --color-void:         #050508;
+  --color-obsidian:     #0a0a10;
+  --color-slate:        #0f0f18;
+  --color-panel:        #13131f;
+  --color-panel-light:  #1a1a2e;
+
+  /* Borders */
+  --color-border:       #252535;
+  --color-border-light: #35354a;
+  --color-border-gold:  #4a3800;
+
+  /* Accent: Roman gold */
+  --color-gold:         #c8960c;
+  --color-gold-light:   #e8b84b;
+  --color-gold-dim:     #8b6510;
+  --color-gold-faint:   #2a1e00;
+
+  /* Trading colors */
+  --color-bid:          #1a5c35;
+  --color-bid-mid:      #1e7040;
+  --color-bid-bright:   #2ecc71;
+  --color-ask:          #5c1a1a;
+  --color-ask-mid:      #7a1f1f;
+  --color-ask-bright:   #e74c3c;
+
+  /* Text */
+  --color-text-primary:   #d4cfc4;
+  --color-text-secondary: #8a8575;
+  --color-text-dim:       #4a4840;
+  --color-text-gold:      #c8960c;
+  --color-text-bid:       #2ecc71;
+  --color-text-ask:       #e74c3c;
+
+  /* Typography */
+  --font-display: 'Playfair Display', Georgia, serif;
+  --font-body: 'EB Garamond', Georgia, serif;
+  --font-label: 'Cormorant Garamond', Georgia, serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+
+  /* Spacing & Sizing */
+  --panel-padding: 16px;
+  --panel-gap: 1px;   /* Gaps between panels show the void background */
+  --border-radius: 0; /* Sharp corners — classical, austere */
+
+  /* Shadows & Glows */
+  --glow-gold: 0 0 20px rgba(200, 150, 12, 0.15), 0 0 40px rgba(200, 150, 12, 0.05);
+  --glow-bid:  0 0 20px rgba(46, 204, 113, 0.1);
+  --glow-ask:  0 0 20px rgba(231, 76, 60, 0.1);
+}
+
+/* ═══════════════════════════════════════════════
+   RESET & BASE
+   ═══════════════════════════════════════════════ */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  height: 100%;
+  overflow: hidden; /* Terminal — no scrolling */
+}
+
+body {
+  background-color: var(--color-void);
+  color: var(--color-text-primary);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Grain texture overlay on body */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+  pointer-events: none;
+  z-index: 9999;
+  opacity: 0.4;
+}
+
+/* ═══════════════════════════════════════════════
+   PANEL SYSTEM
+   ═══════════════════════════════════════════════ */
+.panel {
+  background-color: var(--color-panel);
+  border: 1px solid var(--color-border);
+  position: relative;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-border);
+  background-color: var(--color-obsidian);
+}
+
+.panel-title {
+  font-family: var(--font-label);
+  font-size: 11px;
+  font-weight: 300;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--color-text-gold);
+}
+
+.panel-subtitle {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-text-dim);
+  letter-spacing: 0.05em;
+}
+
+/* ═══════════════════════════════════════════════
+   DECORATIVE ELEMENTS
+   ═══════════════════════════════════════════════ */
+/* Roman arch top border accent */
+.panel-accent-top::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 20%;
+  right: 20%;
+  height: 2px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    var(--color-gold-dim),
+    var(--color-gold),
+    var(--color-gold-dim),
+    transparent
+  );
+}
+
+/* Corner decoration */
+.corner-ornament {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-color: var(--color-gold-dim);
+  border-style: solid;
+}
+.corner-ornament.tl { top: 3px; left: 3px; border-width: 1px 0 0 1px; }
+.corner-ornament.tr { top: 3px; right: 3px; border-width: 1px 1px 0 0; }
+.corner-ornament.bl { bottom: 3px; left: 3px; border-width: 0 0 1px 1px; }
+.corner-ornament.br { bottom: 3px; right: 3px; border-width: 0 1px 1px 0; }
+
+/* Horizontal rule with ornament */
+.divider-ornate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+}
+.divider-ornate::before,
+.divider-ornate::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, transparent, var(--color-border-gold));
+}
+.divider-ornate::after {
+  background: linear-gradient(to left, transparent, var(--color-border-gold));
+}
+
+/* ═══════════════════════════════════════════════
+   TYPOGRAPHY UTILITIES
+   ═══════════════════════════════════════════════ */
+.price-up    { color: var(--color-bid-bright); }
+.price-down  { color: var(--color-ask-bright); }
+.price-flat  { color: var(--color-text-secondary); }
+
+.mono       { font-family: var(--font-mono); }
+.display    { font-family: var(--font-display); }
+.label-font { font-family: var(--font-label); }
+
+/* ═══════════════════════════════════════════════
+   SCROLLBAR STYLING
+   ═══════════════════════════════════════════════ */
+::-webkit-scrollbar { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: var(--color-obsidian); }
+::-webkit-scrollbar-thumb { background: var(--color-border-light); }
+::-webkit-scrollbar-thumb:hover { background: var(--color-gold-dim); }
+
+/* ═══════════════════════════════════════════════
+   ANIMATIONS
+   ═══════════════════════════════════════════════ */
+@keyframes pulse-gold {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+@keyframes flash-bid {
+  0% { background-color: rgba(46, 204, 113, 0.3); }
+  100% { background-color: transparent; }
+}
+
+@keyframes flash-ask {
+  0% { background-color: rgba(231, 76, 60, 0.3); }
+  100% { background-color: transparent; }
+}
+
+@keyframes slide-in-trade {
+  from { opacity: 0; transform: translateX(-8px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+.anim-pulse-gold { animation: pulse-gold 2s ease-in-out infinite; }
+.anim-flash-bid  { animation: flash-bid 0.4s ease-out forwards; }
+.anim-flash-ask  { animation: flash-ask 0.4s ease-out forwards; }
+
+/* ═══════════════════════════════════════════════
+   BUTTON STYLES
+   ═══════════════════════════════════════════════ */
+.btn-gold {
+  background: linear-gradient(135deg, var(--color-gold-dim), var(--color-gold));
+  color: var(--color-obsidian);
+  font-family: var(--font-label);
+  font-weight: 600;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  font-size: 11px;
+  padding: 8px 20px;
+  border: none;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.btn-gold:hover {
+  background: linear-gradient(135deg, var(--color-gold), var(--color-gold-light));
+  box-shadow: var(--glow-gold);
+}
+
+.btn-bid {
+  background: var(--color-bid);
+  color: var(--color-bid-bright);
+  border: 1px solid var(--color-bid-mid);
+  font-family: var(--font-label);
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  font-size: 12px;
+  padding: 10px 24px;
+  cursor: pointer;
+  transition: all 0.15s;
+  text-transform: uppercase;
+}
+.btn-bid:hover { background: var(--color-bid-mid); box-shadow: var(--glow-bid); }
+
+.btn-ask {
+  background: var(--color-ask);
+  color: var(--color-ask-bright);
+  border: 1px solid var(--color-ask-mid);
+  font-family: var(--font-label);
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  font-size: 12px;
+  padding: 10px 24px;
+  cursor: pointer;
+  transition: all 0.15s;
+  text-transform: uppercase;
+}
+.btn-ask:hover { background: var(--color-ask-mid); box-shadow: var(--glow-ask); }
+
+/* ═══════════════════════════════════════════════
+   INPUT STYLES
+   ═══════════════════════════════════════════════ */
+.input-dark {
+  background: var(--color-obsidian);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  padding: 8px 10px;
+  width: 100%;
+  outline: none;
+  transition: border-color 0.2s;
+}
+.input-dark:focus {
+  border-color: var(--color-gold-dim);
+}
+.input-dark::placeholder {
+  color: var(--color-text-dim);
+}
+
+/* ═══════════════════════════════════════════════
+   CONNECTION STATUS INDICATOR
+   ═══════════════════════════════════════════════ */
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.status-dot.connected    { background: var(--color-bid-bright); box-shadow: 0 0 8px var(--color-bid-bright); animation: pulse-gold 2s infinite; }
+.status-dot.disconnected { background: var(--color-ask-bright); }
+.status-dot.connecting   { background: var(--color-gold); animation: pulse-gold 0.8s infinite; }
+```
+
+---
+
+### 5.5 `terminal/src/types/market.ts`
+
+```typescript
+// ═══════════════════════════════════════════
+// TARTARUS — TypeScript Type Definitions
+// ═══════════════════════════════════════════
+
+export type Side = 'buy' | 'sell';
+export type Symbol = string;
+
+export interface PriceLevel {
+  price: number;      // in dollars (float)
+  quantity: number;   // raw quantity
+  count?: number;     // number of orders at this level
+}
+
+export interface OrderBook {
+  symbol: Symbol;
+  bids: PriceLevel[];   // sorted descending by price
+  asks: PriceLevel[];   // sorted ascending by price
+  sequence: number;
+  lastUpdated: number;  // timestamp ms
+}
+
+export interface Trade {
+  id: number;
+  symbol: Symbol;
+  price: number;        // in dollars
+  quantity: number;
+  side: Side;           // aggressor side
+  timestamp: number;    // nanoseconds from engine, converted to ms for display
+}
+
+export interface Ticker {
+  symbol: Symbol;
+  price: number;        // mid price in dollars
+  bid: number;
+  ask: number;
+  change: number;       // price change from session open
+  changePct: number;    // percentage change
+  timestamp: number;
+}
+
+export interface OHLCV {
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  timestamp: number;    // candle open time (ms)
+}
+
+export interface EngineMetrics {
+  ordersPerSec: number;
+  totalTrades: number;
+  latencyMs: number;    // round-trip latency
+  timestamp: number;
+}
+
+// Frame types matching the Rust encoder
+export const FRAME_TRADE       = 0x01;
+export const FRAME_LOB_UPDATE  = 0x02;
+export const FRAME_TICKER      = 0x03;
+export const FRAME_SNAPSHOT    = 0x04;
+export const FRAME_HEARTBEAT   = 0x05;
+export const FRAME_METRICS     = 0x06;
+```
+
+---
+
+### 5.6 `terminal/src/lib/protocol.ts`
+
+**The binary protocol decoder** — the TypeScript mirror of the Rust encoder.
+
+```typescript
+import {
+  FRAME_TRADE, FRAME_LOB_UPDATE, FRAME_TICKER,
+  FRAME_SNAPSHOT, FRAME_HEARTBEAT,
+  Trade, Ticker, PriceLevel, EngineMetrics
+} from '@/types/market';
+
+// ═══════════════════════════════════════════════════
+// Binary frame decoder
+// ALL multi-byte integers are BIG ENDIAN (network order)
+// ═══════════════════════════════════════════════════
+
+/** Read a 64-bit unsigned integer from a DataView.
+ *  JavaScript can't represent full u64 precisely, but our prices/quantities
+ *  are well within safe integer range (< 2^53). */
+function readU64(view: DataView, offset: number): number {
+  const hi = view.getUint32(offset, false);
+  const lo = view.getUint32(offset + 4, false);
+  return hi * 0x100000000 + lo;
+}
+
+function readSymbol(view: DataView, offset: number): string {
+  const bytes = new Uint8Array(view.buffer, view.byteOffset + offset, 6);
+  let end = bytes.indexOf(0);
+  if (end === -1) end = 6;
+  return new TextDecoder().decode(bytes.slice(0, end));
+}
+
+export type DecodedFrame =
+  | { type: 'trade'; data: Trade }
+  | { type: 'lob_update'; data: { symbol: string; side: 'buy' | 'sell'; price: number; quantity: number; count: number } }
+  | { type: 'ticker'; data: Ticker }
+  | { type: 'heartbeat'; data: EngineMetrics }
+  | { type: 'unknown'; frameType: number };
+
+export function decodeFrame(buffer: ArrayBuffer): DecodedFrame {
+  const view = new DataView(buffer);
+  const frameType = view.getUint8(0);
+
+  switch (frameType) {
+    case FRAME_TRADE: {
+      // [0x01][symbol:6][buy_id:8][sell_id:8][price:8][qty:8][ts:8][side:1]
+      const symbol = readSymbol(view, 1);
+      // skip buy/sell order IDs (offsets 7, 15)
+      const price = readU64(view, 23) / 100;        // cents → dollars
+      const quantity = readU64(view, 31);
+      const ts = readU64(view, 39);
+      const sideRaw = view.getUint8(47);
+      return {
+        type: 'trade',
+        data: {
+          id: Date.now() * Math.random(),
+          symbol,
+          price,
+          quantity,
+          side: sideRaw === 0 ? 'buy' : 'sell',
+          timestamp: ts / 1_000_000,  // ns → ms
+        }
+      };
+    }
+
+    case FRAME_LOB_UPDATE: {
+      // [0x02][symbol:6][side:1][price:8][qty:8][count:4][ts:8]
+      const symbol = readSymbol(view, 1);
+      const sideRaw = view.getUint8(7);
+      const price = readU64(view, 8) / 100;
+      const quantity = readU64(view, 16);
+      const count = view.getUint32(24, false);
+      return {
+        type: 'lob_update',
+        data: {
+          symbol,
+          side: sideRaw === 0 ? 'buy' : 'sell',
+          price,
+          quantity,
+          count,
+        }
+      };
+    }
+
+    case FRAME_TICKER: {
+      // [0x03][symbol:6][price:8][bid:8][ask:8][ts:8]
+      const symbol = readSymbol(view, 1);
+      const price = readU64(view, 7) / 100;
+      const bid = readU64(view, 15) / 100;
+      const ask = readU64(view, 23) / 100;
+      const ts = readU64(view, 31);
+      return {
+        type: 'ticker',
+        data: {
+          symbol,
+          price,
+          bid,
+          ask,
+          change: 0,    // computed by hook
+          changePct: 0, // computed by hook
+          timestamp: ts / 1_000_000,
+        }
+      };
+    }
+
+    case FRAME_HEARTBEAT: {
+      // [0x05][ts:8][orders_per_sec:8][total_trades:8]
+      const ts = readU64(view, 1);
+      const ordersPerSec = readU64(view, 9);
+      const totalTrades = readU64(view, 17);
+      return {
+        type: 'heartbeat',
+        data: {
+          ordersPerSec,
+          totalTrades,
+          latencyMs: 0,  // filled in by hook
+          timestamp: ts / 1_000_000,
+        }
+      };
+    }
+
+    default:
+      return { type: 'unknown', frameType };
+  }
+}
+```
+
+---
+
+### 5.7 `terminal/src/hooks/useMarketSocket.ts`
+
+The main WebSocket hook — the data pipeline from the engine to all components.
+
+```typescript
+'use client';
+import { useEffect, useRef, useCallback } from 'react';
+import { decodeFrame, DecodedFrame } from '@/lib/protocol';
+
+export type SocketStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
+
+interface UseMarketSocketOptions {
+  url: string;
+  onFrame: (frame: DecodedFrame) => void;
+  onStatusChange?: (status: SocketStatus) => void;
+  reconnectDelayMs?: number;
+}
+
+export function useMarketSocket({
+  url,
+  onFrame,
+  onStatusChange,
+  reconnectDelayMs = 2000,
+}: UseMarketSocketOptions) {
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimer = useRef<NodeJS.Timeout | null>(null);
+  const mountedRef = useRef(true);
+  const onFrameRef = useRef(onFrame);
+  const onStatusRef = useRef(onStatusChange);
+
+  // Keep callbacks fresh without causing reconnects
+  useEffect(() => { onFrameRef.current = onFrame; }, [onFrame]);
+  useEffect(() => { onStatusRef.current = onStatusChange; }, [onStatusChange]);
+
+  const connect = useCallback(() => {
+    if (!mountedRef.current) return;
+
+    onStatusRef.current?.('connecting');
+
+    const ws = new WebSocket(url);
+    ws.binaryType = 'arraybuffer'; // ← Critical: receive binary, not blob
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      if (!mountedRef.current) { ws.close(); return; }
+      onStatusRef.current?.('connected');
+    };
+
+    ws.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+      if (!mountedRef.current) return;
+      try {
+        const frame = decodeFrame(event.data);
+        onFrameRef.current(frame);
+      } catch (e) {
+        console.error('Frame decode error:', e);
+      }
+    };
+
+    ws.onerror = () => {
+      onStatusRef.current?.('error');
+    };
+
+    ws.onclose = () => {
+      if (!mountedRef.current) return;
+      onStatusRef.current?.('disconnected');
+      // Auto-reconnect
+      reconnectTimer.current = setTimeout(connect, reconnectDelayMs);
+    };
+  }, [url, reconnectDelayMs]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    connect();
+    return () => {
+      mountedRef.current = false;
+      if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
+      wsRef.current?.close();
+    };
+  }, [connect]);
+
+  const sendBinary = useCallback((data: ArrayBuffer) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(data);
+    }
+  }, []);
+
+  return { sendBinary };
+}
+```
+
+---
+
+### 5.8 `terminal/src/hooks/useOrderBook.ts`
+
+Maintains the full order book state from the streaming LOB updates.
+
+```typescript
+'use client';
+import { useRef, useCallback } from 'react';
+import { OrderBook, PriceLevel } from '@/types/market';
+
+const MAX_LEVELS = 40;
+
+export function useOrderBook() {
+  // Use a ref (not state) — canvas reads directly from ref, no React re-render needed
+  const booksRef = useRef<Map<string, OrderBook>>(new Map());
+
+  const processLobUpdate = useCallback((
+    symbol: string,
+    side: 'buy' | 'sell',
+    price: number,
+    quantity: number,
+    count: number
+  ) => {
+    let book = booksRef.current.get(symbol);
+    if (!book) {
+      book = {
+        symbol,
+        bids: [],
+        asks: [],
+        sequence: 0,
+        lastUpdated: Date.now(),
+      };
+      booksRef.current.set(symbol, book);
+    }
+
+    const levels = side === 'buy' ? book.bids : book.asks;
+    const existingIdx = levels.findIndex(l => Math.abs(l.price - price) < 0.001);
+
+    if (quantity === 0) {
+      // Remove this level
+      if (existingIdx !== -1) levels.splice(existingIdx, 1);
+    } else {
+      const level: PriceLevel = { price, quantity, count };
+      if (existingIdx !== -1) {
+        levels[existingIdx] = level;
+      } else {
+        levels.push(level);
+      }
+    }
+
+    // Re-sort and trim
+    if (side === 'buy') {
+      book.bids.sort((a, b) => b.price - a.price);  // descending
+      if (book.bids.length > MAX_LEVELS) book.bids.length = MAX_LEVELS;
+    } else {
+      book.asks.sort((a, b) => a.price - b.price);  // ascending
+      if (book.asks.length > MAX_LEVELS) book.asks.length = MAX_LEVELS;
+    }
+
+    book.sequence++;
+    book.lastUpdated = Date.now();
+  }, []);
+
+  const getBook = useCallback((symbol: string): OrderBook | undefined => {
+    return booksRef.current.get(symbol);
+  }, []);
+
+  return { processLobUpdate, getBook, booksRef };
+}
+```
+
+---
+
+### 5.9 `terminal/src/hooks/useTradeHistory.ts`
+
+Circular buffer for the trade tape.
+
+```typescript
+'use client';
+import { useRef, useCallback } from 'react';
+import { Trade } from '@/types/market';
+
+const MAX_TRADES = 500;
+
+export function useTradeHistory() {
+  const tradesRef = useRef<Map<string, Trade[]>>(new Map());
+
+  const addTrade = useCallback((trade: Trade) => {
+    let trades = tradesRef.current.get(trade.symbol);
+    if (!trades) {
+      trades = [];
+      tradesRef.current.set(trade.symbol, trades);
+    }
+    // Prepend (newest first)
+    trades.unshift(trade);
+    if (trades.length > MAX_TRADES) trades.pop();
+  }, []);
+
+  const getTrades = useCallback((symbol: string): Trade[] => {
+    return tradesRef.current.get(symbol) ?? [];
+  }, []);
+
+  return { addTrade, getTrades, tradesRef };
+}
+```
+
+---
+
+### 5.10 `terminal/src/hooks/useChartData.ts`
+
+Builds OHLCV candles from the ticker stream.
+
+```typescript
+'use client';
+import { useRef, useCallback } from 'react';
+import { OHLCV, Ticker } from '@/types/market';
+
+const CANDLE_PERIOD_MS = 5000;  // 5-second candles
+const MAX_CANDLES = 200;
+
+export function useChartData() {
+  const candlesRef = useRef<Map<string, OHLCV[]>>(new Map());
+  const openPricesRef = useRef<Map<string, number>>(new Map());  // session open
+
+  const processTicker = useCallback((ticker: Ticker) => {
+    const { symbol, price, timestamp } = ticker;
+
+    // Update session open
+    if (!openPricesRef.current.has(symbol)) {
+      openPricesRef.current.set(symbol, price);
+    }
+
+    let candles = candlesRef.current.get(symbol);
+    if (!candles) {
+      candles = [];
+      candlesRef.current.set(symbol, candles);
+    }
+
+    // Determine which candle period this tick belongs to
+    const candleTime = Math.floor(timestamp / CANDLE_PERIOD_MS) * CANDLE_PERIOD_MS;
+
+    const lastCandle = candles[candles.length - 1];
+
+    if (lastCandle && lastCandle.timestamp === candleTime) {
+      // Update existing candle
+      lastCandle.close = price;
+      lastCandle.high = Math.max(lastCandle.high, price);
+      lastCandle.low = Math.min(lastCandle.low, price);
+      lastCandle.volume += 1;
+    } else {
+      // Start new candle
+      const open = lastCandle ? lastCandle.close : price;
+      candles.push({
+        open,
+        high: Math.max(open, price),
+        low: Math.min(open, price),
+        close: price,
+        volume: 1,
+        timestamp: candleTime,
+      });
+      if (candles.length > MAX_CANDLES) candles.shift();
+    }
+  }, []);
+
+  const getCandles = useCallback((symbol: string): OHLCV[] => {
+    return candlesRef.current.get(symbol) ?? [];
+  }, []);
+
+  const getOpenPrice = useCallback((symbol: string): number => {
+    return openPricesRef.current.get(symbol) ?? 0;
+  }, []);
+
+  return { processTicker, getCandles, getOpenPrice, candlesRef };
+}
+```
+
+---
+
+### 5.11 `terminal/src/components/OrderBook/renderer.ts`
+
+**The canvas renderer for the order book.** This is the heart of the high-performance UI. Called at 60fps via requestAnimationFrame.
+
+```typescript
+import { OrderBook, PriceLevel } from '@/types/market';
+
+export interface OrderBookRenderConfig {
+  canvas: HTMLCanvasElement;
+  book: OrderBook | undefined;
+  symbol: string;
+  rowHeight: number;
+  numRows: number;      // rows on each side
+  flashSet: Set<number>;  // prices that should flash this frame
+}
+
+// Color palette (matches CSS variables)
+const COLORS = {
+  bg:           '#13131f',
+  bgAlt:        '#0f0f18',
+  bgObs:        '#0a0a10',
+  border:       '#252535',
+  gold:         '#c8960c',
+  goldDim:      '#8b6510',
+  text:         '#d4cfc4',
+  textDim:      '#4a4840',
+  textSecond:   '#8a8575',
+  bidBg:        'rgba(26, 92, 53, 0.3)',
+  bidBgStrong:  'rgba(30, 112, 64, 0.6)',
+  bidBar:       '#1e7040',
+  bidText:      '#2ecc71',
+  askBg:        'rgba(92, 26, 26, 0.3)',
+  askBgStrong:  'rgba(122, 31, 31, 0.6)',
+  askBar:       '#7a1f1f',
+  askText:      '#e74c3c',
+  flashBid:     'rgba(46, 204, 113, 0.25)',
+  flashAsk:     'rgba(231, 76, 60, 0.25)',
+  midLine:      '#252535',
+};
+
+const FONT_MONO    = '11px "JetBrains Mono", monospace';
+const FONT_LABEL   = '300 10px "Cormorant Garamond", serif';
+const FONT_PRICE   = '500 12px "JetBrains Mono", monospace';
+
+function formatPrice(price: number): string {
+  if (price >= 1000) return price.toFixed(2);
+  return price.toFixed(2);
+}
+
+function formatQty(qty: number): string {
+  if (qty >= 1_000_000) return (qty / 1_000_000).toFixed(1) + 'M';
+  if (qty >= 1_000)     return (qty / 1_000).toFixed(1) + 'K';
+  return qty.toString();
+}
+
+export function renderOrderBook(config: OrderBookRenderConfig): void {
+  const { canvas, book, numRows, rowHeight, flashSet } = config;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.width / dpr;
+  const H = canvas.height / dpr;
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  // Clear
+  ctx.fillStyle = COLORS.bg;
+  ctx.fillRect(0, 0, W, H);
+
+  if (!book || (book.bids.length === 0 && book.asks.length === 0)) {
+    ctx.fillStyle = COLORS.textDim;
+    ctx.font = FONT_LABEL;
+    ctx.textAlign = 'center';
+    ctx.fillText('Awaiting market data...', W / 2, H / 2);
+    ctx.restore();
+    return;
+  }
+
+  const colQty   = W * 0.32;
+  const colPrice = W * 0.42;
+  const colTotal = W * 0.26;
+  const headerH = 28;
+
+  // ─── Header ─────────────────────────────────
+  ctx.fillStyle = COLORS.bgObs;
+  ctx.fillRect(0, 0, W, headerH);
+
+  // Header border bottom
+  ctx.strokeStyle = COLORS.border;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, headerH - 0.5);
+  ctx.lineTo(W, headerH - 0.5);
+  ctx.stroke();
+
+  // Column labels
+  ctx.font = FONT_LABEL;
+  ctx.textAlign = 'right';
+  ctx.fillStyle = COLORS.goldDim;
+  ctx.fillText('QTY', colQty - 4, headerH - 10);
+  ctx.textAlign = 'center';
+  ctx.fillText('PRICE', colQty + colPrice / 2, headerH - 10);
+  ctx.textAlign = 'right';
+  ctx.fillText('TOTAL', W - 4, headerH - 10);
+
+  // ─── Determine max quantity for bar sizing ──
+  const allBidQtys = book.bids.slice(0, numRows).map(l => l.quantity);
+  const allAskQtys = book.asks.slice(0, numRows).map(l => l.quantity);
+  const maxQty = Math.max(...allBidQtys, ...allAskQtys, 1);
+
+  // ─── Mid price region ────────────────────────
+  const midH = 36;
+  const askStartY = headerH;
+  const midY = headerH + numRows * rowHeight;
+  const bidStartY = midY + midH;
+
+  // ─── ASK SIDE (above mid, rendered top to bottom from worst to best) ───
+  const asks = book.asks.slice(0, numRows).reverse(); // best ask at bottom
+  asks.forEach((level, i) => {
+    const y = askStartY + i * rowHeight;
+    const isFlash = flashSet.has(level.price);
+
+    // Background bar (quantity visualization)
+    const barW = (level.quantity / maxQty) * W;
+    ctx.fillStyle = COLORS.askBg;
+    ctx.fillRect(0, y, W, rowHeight);
+    ctx.fillStyle = COLORS.askBar;
+    ctx.globalAlpha = 0.4;
+    ctx.fillRect(W - barW, y, barW, rowHeight);
+    ctx.globalAlpha = 1;
+
+    if (isFlash) {
+      ctx.fillStyle = COLORS.flashAsk;
+      ctx.fillRect(0, y, W, rowHeight);
+    }
+
+    // Row border
+    ctx.strokeStyle = COLORS.border;
+    ctx.lineWidth = 0.5;
+    ctx.beginPath();
+    ctx.moveTo(0, y + rowHeight - 0.5);
+    ctx.lineTo(W, y + rowHeight - 0.5);
+    ctx.stroke();
+
+    const cy = y + rowHeight / 2 + 4;
+
+    // Quantity
+    ctx.font = FONT_MONO;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = COLORS.textSecond;
+    ctx.fillText(formatQty(level.quantity), colQty - 4, cy);
+
+    // Price
+    ctx.font = FONT_PRICE;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLORS.askText;
+    ctx.fillText(formatPrice(level.price), colQty + colPrice / 2, cy);
+
+    // Total (cumulative)
+    const cumQty = asks.slice(i).reduce((s, l) => s + l.quantity, 0);
+    ctx.font = FONT_MONO;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = COLORS.textDim;
+    ctx.fillText(formatQty(cumQty), W - 4, cy);
+  });
+
+  // ─── Mid price bar ──────────────────────────
+  ctx.fillStyle = COLORS.bgObs;
+  ctx.fillRect(0, midY, W, midH);
+
+  // Gold accent line top and bottom of mid
+  const grad = ctx.createLinearGradient(0, 0, W, 0);
+  grad.addColorStop(0, 'transparent');
+  grad.addColorStop(0.3, COLORS.goldDim);
+  grad.addColorStop(0.5, COLORS.gold);
+  grad.addColorStop(0.7, COLORS.goldDim);
+  grad.addColorStop(1, 'transparent');
+
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, midY, W, 1);
+  ctx.fillRect(0, midY + midH - 1, W, 1);
+
+  // Mid price text
+  const midPrice = book.bids[0] && book.asks[0]
+    ? (book.bids[0].price + book.asks[0].price) / 2
+    : 0;
+  const spread = book.asks[0] && book.bids[0]
+    ? book.asks[0].price - book.bids[0].price
+    : 0;
+
+  ctx.font = '600 16px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = COLORS.gold;
+  ctx.fillText(formatPrice(midPrice), W / 2, midY + 20);
+
+  ctx.font = FONT_LABEL;
+  ctx.fillStyle = COLORS.textDim;
+  ctx.fillText(`SPREAD  ${spread.toFixed(2)}`, W / 2, midY + 30);
+
+  // ─── BID SIDE (below mid) ──────────────────
+  const bids = book.bids.slice(0, numRows);
+  bids.forEach((level, i) => {
+    const y = bidStartY + i * rowHeight;
+    const isFlash = flashSet.has(level.price);
+
+    const barW = (level.quantity / maxQty) * W;
+    ctx.fillStyle = COLORS.bidBg;
+    ctx.fillRect(0, y, W, rowHeight);
+    ctx.fillStyle = COLORS.bidBar;
+    ctx.globalAlpha = 0.4;
+    ctx.fillRect(0, y, barW, rowHeight);
+    ctx.globalAlpha = 1;
+
+    if (isFlash) {
+      ctx.fillStyle = COLORS.flashBid;
+      ctx.fillRect(0, y, W, rowHeight);
+    }
+
+    ctx.strokeStyle = COLORS.border;
+    ctx.lineWidth = 0.5;
+    ctx.beginPath();
+    ctx.moveTo(0, y + rowHeight - 0.5);
+    ctx.lineTo(W, y + rowHeight - 0.5);
+    ctx.stroke();
+
+    const cy = y + rowHeight / 2 + 4;
+
+    ctx.font = FONT_MONO;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = COLORS.textSecond;
+    ctx.fillText(formatQty(level.quantity), colQty - 4, cy);
+
+    ctx.font = FONT_PRICE;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLORS.bidText;
+    ctx.fillText(formatPrice(level.price), colQty + colPrice / 2, cy);
+
+    const cumQty = bids.slice(0, i + 1).reduce((s, l) => s + l.quantity, 0);
+    ctx.font = FONT_MONO;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = COLORS.textDim;
+    ctx.fillText(formatQty(cumQty), W - 4, cy);
+  });
+
+  ctx.restore();
+}
+```
+
+---
+
+### 5.12 `terminal/src/components/OrderBook/index.tsx`
+
+The React wrapper for the order book canvas.
+
+```typescript
+'use client';
+import { useEffect, useRef, useCallback } from 'react';
+import { OrderBook } from '@/types/market';
+import { renderOrderBook } from './renderer';
+
+interface OrderBookProps {
+  getBook: (symbol: string) => OrderBook | undefined;
+  symbol: string;
+}
+
+const ROW_HEIGHT = 22;
+const NUM_ROWS   = 14;
+
+export default function OrderBookComponent({ getBook, symbol }: OrderBookProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rafRef    = useRef<number>(0);
+  const flashSet  = useRef<Set<number>>(new Set());
+  const prevBidsRef = useRef<Map<number, number>>(new Map());
+
+  const render = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const book = getBook(symbol);
+
+    // Detect changed levels → add to flash set
+    if (book) {
+      book.bids.forEach(level => {
+        const prev = prevBidsRef.current.get(level.price);
+        if (prev !== undefined && prev !== level.quantity) {
+          flashSet.current.add(level.price);
+          setTimeout(() => flashSet.current.delete(level.price), 400);
+        }
+        prevBidsRef.current.set(level.price, level.quantity);
+      });
+    }
+
+    renderOrderBook({
+      canvas,
+      book,
+      symbol,
+      rowHeight: ROW_HEIGHT,
+      numRows: NUM_ROWS,
+      flashSet: flashSet.current,
+    });
+
+    rafRef.current = requestAnimationFrame(render);
+  }, [getBook, symbol]);
+
+  // Set canvas DPR-aware size on mount and resize
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const resize = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      canvas.width  = rect.width  * dpr;
+      canvas.height = rect.height * dpr;
+    };
+
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    rafRef.current = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(rafRef.current);
+  }, [render]);
+
+  const totalHeight = NUM_ROWS * ROW_HEIGHT * 2 + 36 + 28;  // asks + mid + bids + header
+
+  return (
+    <div className="panel flex flex-col h-full panel-accent-top">
+      <div className="panel-header">
+        <span className="panel-title">Order Book</span>
+        <span className="panel-subtitle mono">{symbol}</span>
+      </div>
+      <div className="flex-1 relative" style={{ minHeight: totalHeight }}>
+        <canvas
+          ref={canvasRef}
+          className="absolute inset-0 w-full h-full"
+          style={{ display: 'block' }}
+        />
+      </div>
+    </div>
+  );
+}
+```
+
+---
+
+### 5.13 `terminal/src/components/Chart/CandleRenderer.ts`
+
+Canvas candlestick chart renderer.
+
+```typescript
+import { OHLCV } from '@/types/market';
+
+const COLORS = {
+  bg:        '#0f0f18',
+  grid:      '#1a1a2e',
+  border:    '#252535',
+  gold:      '#c8960c',
+  text:      '#8a8575',
+  bullBody:  '#1e7040',
+  bullWick:  '#27ae60',
+  bearBody:  '#7a1f1f',
+  bearWick:  '#e74c3c',
+  bullFill:  'rgba(30, 112, 64, 0.8)',
+  bearFill:  'rgba(122, 31, 31, 0.8)',
+  crosshair: 'rgba(200, 150, 12, 0.4)',
+  volBull:   'rgba(30, 112, 64, 0.3)',
+  volBear:   'rgba(122, 31, 31, 0.3)',
+};
+
+export interface ChartRenderConfig {
+  canvas: HTMLCanvasElement;
+  candles: OHLCV[];
+  crosshairX?: number;  // mouse X position
+}
+
+export function renderCandleChart(config: ChartRenderConfig): void {
+  const { canvas, candles, crosshairX } = config;
+  const ctx = canvas.getContext('2d');
+  if (!ctx || candles.length < 2) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.width / dpr;
+  const H = canvas.height / dpr;
+  const MARGIN = { top: 20, right: 60, bottom: 40, left: 8 };
+  const VOL_H = H * 0.15;
+  const CHART_H = H - MARGIN.top - MARGIN.bottom - VOL_H;
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.fillStyle = COLORS.bg;
+  ctx.fillRect(0, 0, W, H);
+
+  const chartW = W - MARGIN.left - MARGIN.right;
+  const displayCandles = candles.slice(-Math.floor(chartW / 8));
+  const N = displayCandles.length;
+  if (N < 2) { ctx.restore(); return; }
+
+  const candleW = Math.max(2, (chartW / N) - 1);
+  const spacing = chartW / N;
+
+  // Price range
+  const allHigh  = Math.max(...displayCandles.map(c => c.high));
+  const allLow   = Math.min(...displayCandles.map(c => c.low));
+  const priceRange = allHigh - allLow || 1;
+  const pricePad = priceRange * 0.05;
+  const pMin = allLow - pricePad;
+  const pMax = allHigh + pricePad;
+
+  const toY = (price: number): number =>
+    MARGIN.top + CHART_H - ((price - pMin) / (pMax - pMin)) * CHART_H;
+
+  const maxVol = Math.max(...displayCandles.map(c => c.volume), 1);
+  const toVolH = (vol: number): number => (vol / maxVol) * VOL_H * 0.9;
+
+  const volY = MARGIN.top + CHART_H + 8;
+
+  // ─── Grid lines ─────────────────────────────
+  ctx.strokeStyle = COLORS.grid;
+  ctx.lineWidth = 0.5;
+  const gridLines = 6;
+  for (let i = 0; i <= gridLines; i++) {
+    const price = pMin + (pMax - pMin) * (i / gridLines);
+    const y = toY(price);
+    ctx.beginPath();
+    ctx.moveTo(MARGIN.left, y);
+    ctx.lineTo(W - MARGIN.right, y);
+    ctx.stroke();
+
+    // Price label
+    ctx.fillStyle = COLORS.text;
+    ctx.font = '9px "JetBrains Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(
+      price >= 1000 ? price.toFixed(0) : price.toFixed(2),
+      W - MARGIN.right + 4, y + 3
+    );
+  }
+
+  // ─── Candles ────────────────────────────────
+  displayCandles.forEach((candle, i) => {
+    const x = MARGIN.left + i * spacing + spacing / 2;
+    const isBull = candle.close >= candle.open;
+
+    const openY  = toY(candle.open);
+    const closeY = toY(candle.close);
+    const highY  = toY(candle.high);
+    const lowY   = toY(candle.low);
+
+    const bodyTop    = Math.min(openY, closeY);
+    const bodyBottom = Math.max(openY, closeY);
+    const bodyH      = Math.max(1, bodyBottom - bodyTop);
+
+    // Wick
+    ctx.strokeStyle = isBull ? COLORS.bullWick : COLORS.bearWick;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, highY);
+    ctx.lineTo(x, bodyTop);
+    ctx.moveTo(x, bodyBottom);
+    ctx.lineTo(x, lowY);
+    ctx.stroke();
+
+    // Body
+    ctx.fillStyle = isBull ? COLORS.bullFill : COLORS.bearFill;
+    ctx.strokeStyle = isBull ? COLORS.bullWick : COLORS.bearWick;
+    ctx.lineWidth = 0.5;
+    const bx = x - candleW / 2;
+    ctx.fillRect(bx, bodyTop, candleW, bodyH);
+    ctx.strokeRect(bx, bodyTop, candleW, bodyH);
+
+    // Volume bars
+    const volH = toVolH(candle.volume);
+    ctx.fillStyle = isBull ? COLORS.volBull : COLORS.volBear;
+    ctx.fillRect(bx, volY + VOL_H - volH, candleW, volH);
+  });
+
+  // ─── Latest price line ───────────────────────
+  const lastClose = displayCandles[displayCandles.length - 1].close;
+  const lastY = toY(lastClose);
+  ctx.strokeStyle = COLORS.gold;
+  ctx.lineWidth = 0.5;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(MARGIN.left, lastY);
+  ctx.lineTo(W - MARGIN.right, lastY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Price tag
+  ctx.fillStyle = COLORS.gold;
+  ctx.fillRect(W - MARGIN.right, lastY - 9, MARGIN.right - 1, 18);
+  ctx.fillStyle = '#050508';
+  ctx.font = '500 10px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(
+    lastClose >= 1000 ? lastClose.toFixed(0) : lastClose.toFixed(2),
+    W - MARGIN.right + MARGIN.right / 2, lastY + 3
+  );
+
+  // ─── Crosshair ──────────────────────────────
+  if (crosshairX !== undefined) {
+    ctx.strokeStyle = COLORS.crosshair;
+    ctx.lineWidth = 0.5;
+    ctx.setLineDash([2, 4]);
+    ctx.beginPath();
+    ctx.moveTo(crosshairX, MARGIN.top);
+    ctx.lineTo(crosshairX, H - MARGIN.bottom);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  ctx.restore();
+}
+```
+
+---
+
+### 5.14 `terminal/src/components/Chart/index.tsx`
+
+```typescript
+'use client';
+import { useEffect, useRef, useCallback } from 'react';
+import { OHLCV } from '@/types/market';
+import { renderCandleChart } from './CandleRenderer';
+
+interface ChartProps {
+  getCandles: (symbol: string) => OHLCV[];
+  symbol: string;
+}
+
+export default function CandleChart({ getCandles, symbol }: ChartProps) {
+  const canvasRef    = useRef<HTMLCanvasElement>(null);
+  const rafRef       = useRef<number>(0);
+  const crosshairRef = useRef<number | undefined>(undefined);
+
+  const render = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    renderCandleChart({
+      canvas,
+      candles: getCandles(symbol),
+      crosshairX: crosshairRef.current,
+    });
+    rafRef.current = requestAnimationFrame(render);
+  }, [getCandles, symbol]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const resize = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = rect.width * dpr;
+      canvas.height = rect.height * dpr;
+    };
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    rafRef.current = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(rafRef.current);
+  }, [render]);
+
+  const handleMouseMove = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    crosshairRef.current = e.clientX - rect.left;
+  }, []);
+
+  const handleMouseLeave = useCallback(() => {
+    crosshairRef.current = undefined;
+  }, []);
+
+  return (
+    <div className="panel flex flex-col h-full">
+      <div className="panel-header">
+        <span className="panel-title">Price Chart</span>
+        <span className="panel-subtitle mono">5s CANDLES · DARK POOL</span>
+      </div>
+      <div className="flex-1 relative">
+        <canvas
+          ref={canvasRef}
+          className="absolute inset-0 w-full h-full cursor-crosshair"
+          onMouseMove={handleMouseMove}
+          onMouseLeave={handleMouseLeave}
+          style={{ display: 'block' }}
+        />
+      </div>
+    </div>
+  );
+}
+```
+
+---
+
+### 5.15 `terminal/src/components/TradeFeed/renderer.ts`
+
+```typescript
+import { Trade } from '@/types/market';
+
+const COLORS = {
+  bg:         '#13131f',
+  bgAlt:      '#0f0f18',
+  border:     '#252535',
+  gold:       '#c8960c',
+  goldDim:    '#4a3800',
+  bidText:    '#2ecc71',
+  askText:    '#e74c3c',
+  textSecond: '#8a8575',
+  textDim:    '#3a3830',
+};
+
+export function renderTradeFeed(canvas: HTMLCanvasElement, trades: Trade[]): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.width / dpr;
+  const H = canvas.height / dpr;
+  const ROW_H = 24;
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  ctx.fillStyle = COLORS.bg;
+  ctx.fillRect(0, 0, W, H);
+
+  if (trades.length === 0) {
+    ctx.fillStyle = COLORS.textDim;
+    ctx.font = '300 10px "Cormorant Garamond", serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Awaiting trades...', W / 2, H / 2);
+    ctx.restore();
+    return;
+  }
+
+  const visibleRows = Math.floor(H / ROW_H);
+  const displayTrades = trades.slice(0, visibleRows);
+
+  displayTrades.forEach((trade, i) => {
+    const y = i * ROW_H;
+    const isBuy = trade.side === 'buy';
+
+    // Alternating background
+    if (i % 2 === 0) {
+      ctx.fillStyle = COLORS.bgAlt;
+      ctx.fillRect(0, y, W, ROW_H);
+    }
+
+    // Side indicator bar
+    ctx.fillStyle = isBuy ? '#1e7040' : '#7a1f1f';
+    ctx.fillRect(0, y + 2, 3, ROW_H - 4);
+
+    const cy = y + ROW_H / 2 + 4;
+
+    // Time
+    const date = new Date(trade.timestamp);
+    const timeStr = `${date.getHours().toString().padStart(2,'0')}:${date.getMinutes().toString().padStart(2,'0')}:${date.getSeconds().toString().padStart(2,'0')}`;
+    ctx.font = '10px "JetBrains Mono", monospace';
+    ctx.fillStyle = COLORS.textDim;
+    ctx.textAlign = 'left';
+    ctx.fillText(timeStr, 8, cy);
+
+    // Price
+    const priceStr = trade.price >= 1000
+      ? trade.price.toFixed(2)
+      : trade.price.toFixed(2);
+    ctx.font = '500 12px "JetBrains Mono", monospace';
+    ctx.fillStyle = isBuy ? COLORS.bidText : COLORS.askText;
+    ctx.textAlign = 'center';
+    ctx.fillText(priceStr, W * 0.52, cy);
+
+    // Quantity
+    const qtyStr = trade.quantity >= 1000
+      ? (trade.quantity / 1000).toFixed(1) + 'K'
+      : trade.quantity.toString();
+    ctx.font = '10px "JetBrains Mono", monospace';
+    ctx.fillStyle = COLORS.textSecond;
+    ctx.textAlign = 'right';
+    ctx.fillText(qtyStr, W - 6, cy);
+
+    // Bottom border
+    ctx.strokeStyle = COLORS.border;
+    ctx.lineWidth = 0.5;
+    ctx.beginPath();
+    ctx.moveTo(0, y + ROW_H - 0.5);
+    ctx.lineTo(W, y + ROW_H - 0.5);
+    ctx.stroke();
+  });
+
+  ctx.restore();
+}
+```
+
+---
+
+### 5.16 `terminal/src/components/TradeFeed/index.tsx`
+
+```typescript
+'use client';
+import { useEffect, useRef, useCallback } from 'react';
+import { Trade } from '@/types/market';
+import { renderTradeFeed } from './renderer';
+
+interface TradeFeedProps {
+  getTrades: (symbol: string) => Trade[];
+  symbol: string;
+}
+
+export default function TradeFeed({ getTrades, symbol }: TradeFeedProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rafRef    = useRef<number>(0);
+
+  const render = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    renderTradeFeed(canvas, getTrades(symbol));
+    rafRef.current = requestAnimationFrame(render);
+  }, [getTrades, symbol]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const resize = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = rect.width * dpr;
+      canvas.height = rect.height * dpr;
+    };
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    rafRef.current = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(rafRef.current);
+  }, [render]);
+
+  return (
+    <div className="panel flex flex-col h-full">
+      <div className="panel-header">
+        <span className="panel-title">Time & Sales</span>
+        <span className="panel-subtitle mono">DARK POOL EXECUTIONS</span>
+      </div>
+      <div className="flex-1 relative">
+        <canvas
+          ref={canvasRef}
+          className="absolute inset-0 w-full h-full"
+          style={{ display: 'block' }}
+        />
+      </div>
+    </div>
+  );
+}
+```
+
+---
+
+### 5.17 `terminal/src/components/Terminal/Header.tsx`
+
+```typescript
+'use client';
+import { useState, useCallback } from 'react';
+
+const SYMBOLS = ['NVDA', 'AAPL', 'TSLA', 'BTC', 'ETH', 'SPX'];
+
+interface HeaderProps {
+  selectedSymbol: string;
+  onSymbolChange: (symbol: string) => void;
+  status: 'connecting' | 'connected' | 'disconnected' | 'error';
+  ticker?: { price: number; change: number; changePct: number };
+}
+
+const STATUS_LABELS = {
+  connecting:   'CONNECTING',
+  connected:    'LIVE',
+  disconnected: 'OFFLINE',
+  error:        'ERROR',
+};
+
+export default function Header({ selectedSymbol, onSymbolChange, status, ticker }: HeaderProps) {
+  const isPositive = (ticker?.change ?? 0) >= 0;
+
+  return (
+    <header
+      className="flex items-center justify-between px-6 py-0"
+      style={{
+        height: '52px',
+        background: 'var(--color-obsidian)',
+        borderBottom: '1px solid var(--color-border)',
+        position: 'relative',
+        zIndex: 10,
+      }}
+    >
+      {/* Logo */}
+      <div className="flex items-center gap-4">
+        {/* Roman column ornament */}
+        <div style={{ color: 'var(--color-gold)', fontSize: '20px', lineHeight: 1, fontFamily: 'Georgia, serif' }}>
+          ⊕
+        </div>
+        <div>
+          <div style={{
+            fontFamily: 'var(--font-display)',
+            fontSize: '15px',
+            fontWeight: 700,
+            color: 'var(--color-gold)',
+            letterSpacing: '0.12em',
+            lineHeight: 1,
+          }}>
+            TARTARUS
+          </div>
+          <div style={{
+            fontFamily: 'var(--font-label)',
+            fontSize: '9px',
+            color: 'var(--color-text-dim)',
+            letterSpacing: '0.3em',
+            textTransform: 'uppercase',
+          }}>
+            DARK POOL ENGINE
+          </div>
+        </div>
+      </div>
+
+      {/* Symbol selector */}
+      <div className="flex items-center gap-1">
+        {SYMBOLS.map(sym => (
+          <button
+            key={sym}
+            onClick={() => onSymbolChange(sym)}
+            style={{
+              padding: '4px 12px',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '11px',
+              fontWeight: selectedSymbol === sym ? 600 : 300,
+              color: selectedSymbol === sym ? 'var(--color-obsidian)' : 'var(--color-text-secondary)',
+              background: selectedSymbol === sym ? 'var(--color-gold)' : 'transparent',
+              border: '1px solid',
+              borderColor: selectedSymbol === sym ? 'var(--color-gold)' : 'var(--color-border)',
+              cursor: 'pointer',
+              transition: 'all 0.15s',
+              letterSpacing: '0.05em',
+            }}
+          >
+            {sym}
+          </button>
+        ))}
+      </div>
+
+      {/* Price + Status */}
+      <div className="flex items-center gap-6">
+        {ticker && (
+          <div style={{ textAlign: 'right' }}>
+            <div style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: '18px',
+              fontWeight: 600,
+              color: 'var(--color-text-primary)',
+              lineHeight: 1,
+            }}>
+              ${ticker.price.toFixed(ticker.price >= 100 ? 2 : 4)}
+            </div>
+            <div style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: '11px',
+              color: isPositive ? 'var(--color-bid-bright)' : 'var(--color-ask-bright)',
+              lineHeight: 1,
+              marginTop: '2px',
+            }}>
+              {isPositive ? '+' : ''}{ticker.change.toFixed(2)} ({isPositive ? '+' : ''}{ticker.changePct.toFixed(2)}%)
+            </div>
+          </div>
+        )}
+
+        {/* Connection status */}
+        <div className="flex items-center gap-2">
+          <span className={`status-dot ${status}`} />
+          <span style={{
+            fontFamily: 'var(--font-label)',
+            fontSize: '10px',
+            letterSpacing: '0.2em',
+            color: status === 'connected' ? 'var(--color-bid-bright)'
+                 : status === 'connecting' ? 'var(--color-gold)'
+                 : 'var(--color-ask-bright)',
+          }}>
+            {STATUS_LABELS[status]}
+          </span>
+        </div>
+      </div>
+    </header>
+  );
+}
+```
+
+---
+
+### 5.18 `terminal/src/components/Terminal/StatusBar.tsx`
+
+```typescript
+'use client';
+
+interface StatusBarProps {
+  ordersPerSec: number;
+  totalTrades: number;
+  latencyMs: number;
+  connectedClients?: number;
+}
+
+export default function StatusBar({
+  ordersPerSec, totalTrades, latencyMs, connectedClients = 0
+}: StatusBarProps) {
+  const now = new Date();
+  const timeStr = `${now.getHours().toString().padStart(2,'0')}:${now.getMinutes().toString().padStart(2,'0')}:${now.getSeconds().toString().padStart(2,'0')}`;
+
+  return (
+    <footer
+      className="flex items-center justify-between px-6"
+      style={{
+        height: '28px',
+        background: 'var(--color-obsidian)',
+        borderTop: '1px solid var(--color-border)',
+      }}
+    >
+      <div className="flex items-center gap-6">
+        <StatusItem label="ENGINE" value="TARTARUS v0.1" color="var(--color-gold)" />
+        <StatusItem label="ORDERS/SEC" value={ordersPerSec.toLocaleString()} color="var(--color-text-primary)" />
+        <StatusItem label="TRADES" value={totalTrades.toLocaleString()} color="var(--color-text-primary)" />
+        <StatusItem label="LATENCY" value={`${latencyMs.toFixed(1)}ms`}
+          color={latencyMs < 10 ? 'var(--color-bid-bright)' : latencyMs < 50 ? 'var(--color-gold)' : 'var(--color-ask-bright)'}
+        />
+      </div>
+      <div className="flex items-center gap-6">
+        <StatusItem label="POOL" value="PRIVATE · INSTITUTIONAL" color="var(--color-text-dim)" />
+        <StatusItem label="UTC" value={timeStr} color="var(--color-text-secondary)" />
+      </div>
+    </footer>
+  );
+}
+
+function StatusItem({ label, value, color }: { label: string; value: string; color: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span style={{
+        fontFamily: 'var(--font-label)',
+        fontSize: '9px',
+        letterSpacing: '0.2em',
+        color: 'var(--color-text-dim)',
+        textTransform: 'uppercase',
+      }}>
+        {label}
+      </span>
+      <span style={{
+        fontFamily: 'var(--font-mono)',
+        fontSize: '10px',
+        color,
+        fontWeight: 500,
+      }}>
+        {value}
+      </span>
+    </div>
+  );
+}
+```
+
+---
+
+### 5.19 `terminal/src/components/OrderEntry/index.tsx`
+
+```typescript
+'use client';
+import { useState, useCallback } from 'react';
+
+interface OrderEntryProps {
+  symbol: string;
+}
+
+export default function OrderEntry({ symbol }: OrderEntryProps) {
+  const [side, setSide]     = useState<'buy' | 'sell'>('buy');
+  const [price, setPrice]   = useState('');
+  const [qty, setQty]       = useState('');
+  const [type, setType]     = useState<'limit' | 'market'>('limit');
+  const [status, setStatus] = useState<string | null>(null);
+
+  const submit = useCallback(async () => {
+    const priceVal = parseFloat(price) * 100;   // convert to cents
+    const qtyVal   = parseInt(qty);
+    if (!qtyVal || (type === 'limit' && !priceVal)) return;
+
+    try {
+      const res = await fetch('/engine/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol,
+          side,
+          type,
+          price: Math.round(priceVal),
+          quantity: qtyVal,
+        }),
+      });
+      if (res.ok) {
+        setStatus('ORDER SUBMITTED');
+        setPrice('');
+        setQty('');
+        setTimeout(() => setStatus(null), 2000);
+      }
+    } catch (e) {
+      setStatus('SUBMISSION FAILED');
+      setTimeout(() => setStatus(null), 3000);
+    }
+  }, [symbol, side, price, qty, type]);
+
+  return (
+    <div className="panel flex flex-col h-full panel-accent-top">
+      <div className="panel-header">
+        <span className="panel-title">Order Entry</span>
+        <span className="panel-subtitle mono">{symbol} · DARK POOL</span>
+      </div>
+
+      <div className="flex flex-col gap-3 p-4 flex-1">
+        {/* Side toggle */}
+        <div className="flex gap-0">
+          <button
+            onClick={() => setSide('buy')}
+            className="btn-bid flex-1"
+            style={{ opacity: side === 'buy' ? 1 : 0.5 }}
+          >
+            BUY
+          </button>
+          <button
+            onClick={() => setSide('sell')}
+            className="btn-ask flex-1"
+            style={{ opacity: side === 'sell' ? 1 : 0.5 }}
+          >
+            SELL
+          </button>
+        </div>
+
+        {/* Order type */}
+        <div className="flex gap-2">
+          {(['limit', 'market'] as const).map(t => (
+            <button
+              key={t}
+              onClick={() => setType(t)}
+              style={{
+                flex: 1,
+                padding: '6px',
+                fontFamily: 'var(--font-label)',
+                fontSize: '11px',
+                letterSpacing: '0.15em',
+                textTransform: 'uppercase',
+                color: type === t ? 'var(--color-gold)' : 'var(--color-text-dim)',
+                background: 'transparent',
+                border: `1px solid ${type === t ? 'var(--color-gold-dim)' : 'var(--color-border)'}`,
+                cursor: 'pointer',
+              }}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+
+        {/* Divider */}
+        <div style={{ height: '1px', background: 'var(--color-border)' }} />
+
+        {/* Price input (hidden for market orders) */}
+        {type === 'limit' && (
+          <div>
+            <label style={{
+              display: 'block',
+              fontFamily: 'var(--font-label)',
+              fontSize: '9px',
+              letterSpacing: '0.2em',
+              color: 'var(--color-text-dim)',
+              marginBottom: '4px',
+              textTransform: 'uppercase',
+            }}>
+              Limit Price
+            </label>
+            <input
+              type="number"
+              value={price}
+              onChange={e => setPrice(e.target.value)}
+              placeholder="0.00"
+              className="input-dark"
+            />
+          </div>
+        )}
+
+        {/* Quantity */}
+        <div>
+          <label style={{
+            display: 'block',
+            fontFamily: 'var(--font-label)',
+            fontSize: '9px',
+            letterSpacing: '0.2em',
+            color: 'var(--color-text-dim)',
+            marginBottom: '4px',
+            textTransform: 'uppercase',
+          }}>
+            Quantity (shares)
+          </label>
+          <input
+            type="number"
+            value={qty}
+            onChange={e => setQty(e.target.value)}
+            placeholder="100"
+            className="input-dark"
+          />
+        </div>
+
+        {/* Submit */}
+        <button
+          onClick={submit}
+          className={side === 'buy' ? 'btn-bid' : 'btn-ask'}
+          style={{ width: '100%', marginTop: 'auto' }}
+        >
+          {side === 'buy' ? '▲ PLACE BUY ORDER' : '▼ PLACE SELL ORDER'}
+        </button>
+
+        {/* Status */}
+        {status && (
+          <div style={{
+            textAlign: 'center',
+            fontFamily: 'var(--font-mono)',
+            fontSize: '10px',
+            letterSpacing: '0.1em',
+            color: status.includes('FAIL') ? 'var(--color-ask-bright)' : 'var(--color-bid-bright)',
+            padding: '6px',
+            border: `1px solid ${status.includes('FAIL') ? 'var(--color-ask-mid)' : 'var(--color-bid-mid)'}`,
+          }}>
+            {status}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+```
+
+---
+
+### 5.20 `terminal/src/components/Metrics/index.tsx`
+
+```typescript
+'use client';
+import { EngineMetrics } from '@/types/market';
+
+interface MetricsProps {
+  metrics: EngineMetrics;
+  symbol: string;
+  orderCount?: number;
+}
+
+export default function MetricsPanel({ metrics, symbol, orderCount = 0 }: MetricsProps) {
+  return (
+    <div className="panel flex flex-col">
+      <div className="panel-header">
+        <span className="panel-title">Engine Metrics</span>
+        <span className="panel-subtitle mono anim-pulse-gold">● LIVE</span>
+      </div>
+      <div className="grid grid-cols-2 gap-px" style={{ background: 'var(--color-border)' }}>
+        {[
+          { label: 'Orders / Sec',  value: metrics.ordersPerSec.toLocaleString(),  color: 'var(--color-gold)' },
+          { label: 'Total Trades',  value: metrics.totalTrades.toLocaleString(),   color: 'var(--color-text-primary)' },
+          { label: 'Latency',       value: `${metrics.latencyMs.toFixed(1)} ms`,   color: metrics.latencyMs < 20 ? 'var(--color-bid-bright)' : 'var(--color-ask-bright)' },
+          { label: 'Open Orders',   value: orderCount.toLocaleString(),             color: 'var(--color-text-secondary)' },
+        ].map(item => (
+          <div key={item.label} style={{
+            background: 'var(--color-panel)',
+            padding: '12px 14px',
+          }}>
+            <div style={{
+              fontFamily: 'var(--font-label)',
+              fontSize: '9px',
+              letterSpacing: '0.2em',
+              textTransform: 'uppercase',
+              color: 'var(--color-text-dim)',
+              marginBottom: '4px',
+            }}>
+              {item.label}
+            </div>
+            <div style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: '15px',
+              fontWeight: 600,
+              color: item.color,
+              lineHeight: 1,
+            }}>
+              {item.value}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+```
+
+---
+
+### 5.21 `terminal/src/app/layout.tsx`
+
+```typescript
+import type { Metadata } from 'next';
+import './globals.css';
+
+export const metadata: Metadata = {
+  title: 'TARTARUS — Dark Pool Terminal',
+  description: 'Private institutional exchange terminal',
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+      </head>
+      <body>{children}</body>
+    </html>
+  );
+}
+```
+
+---
+
+### 5.22 `terminal/src/app/page.tsx`
+
+**The main terminal page — orchestrates everything.**
+
+```typescript
+'use client';
+import { useState, useCallback, useRef, useReducer } from 'react';
+import { useMarketSocket, SocketStatus } from '@/hooks/useMarketSocket';
+import { useOrderBook } from '@/hooks/useOrderBook';
+import { useTradeHistory } from '@/hooks/useTradeHistory';
+import { useChartData } from '@/hooks/useChartData';
+import { DecodedFrame } from '@/lib/protocol';
+import { Ticker, EngineMetrics } from '@/types/market';
+
+import Header from '@/components/Terminal/Header';
+import StatusBar from '@/components/Terminal/StatusBar';
+import OrderBookComponent from '@/components/OrderBook';
+import CandleChart from '@/components/Chart';
+import TradeFeed from '@/components/TradeFeed';
+import OrderEntry from '@/components/OrderEntry';
+import MetricsPanel from '@/components/Metrics';
+
+// ── State that triggers re-renders (kept minimal) ──
+interface TerminalState {
+  symbol: string;
+  status: SocketStatus;
+  tickers: Map<string, Ticker>;
+  metrics: EngineMetrics;
+}
+
+type TerminalAction =
+  | { type: 'SET_SYMBOL'; symbol: string }
+  | { type: 'SET_STATUS'; status: SocketStatus }
+  | { type: 'SET_TICKER'; ticker: Ticker }
+  | { type: 'SET_METRICS'; metrics: EngineMetrics };
+
+function terminalReducer(state: TerminalState, action: TerminalAction): TerminalState {
+  switch (action.type) {
+    case 'SET_SYMBOL':  return { ...state, symbol: action.symbol };
+    case 'SET_STATUS':  return { ...state, status: action.status };
+    case 'SET_TICKER': {
+      const tickers = new Map(state.tickers);
+      tickers.set(action.ticker.symbol, action.ticker);
+      return { ...state, tickers };
+    }
+    case 'SET_METRICS': return { ...state, metrics: action.metrics };
+    default: return state;
+  }
+}
+
+const INITIAL_STATE: TerminalState = {
+  symbol: 'NVDA',
+  status: 'connecting',
+  tickers: new Map(),
+  metrics: { ordersPerSec: 0, totalTrades: 0, latencyMs: 0, timestamp: 0 },
+};
+
+export default function TerminalPage() {
+  const [state, dispatch] = useReducer(terminalReducer, INITIAL_STATE);
+  const { processLobUpdate, getBook } = useOrderBook();
+  const { addTrade, getTrades }       = useTradeHistory();
+  const { processTicker, getCandles } = useChartData();
+  const openPricesRef = useRef<Map<string, number>>(new Map());
+  const connectTimeRef = useRef<number>(Date.now());
+
+  const handleFrame = useCallback((frame: DecodedFrame) => {
+    switch (frame.type) {
+      case 'lob_update':
+        processLobUpdate(
+          frame.data.symbol,
+          frame.data.side,
+          frame.data.price,
+          frame.data.quantity,
+          frame.data.count,
+        );
+        break;
+
+      case 'trade':
+        addTrade(frame.data);
+        break;
+
+      case 'ticker': {
+        const t = frame.data;
+        // Compute change from first price we saw for this symbol
+        if (!openPricesRef.current.has(t.symbol)) {
+          openPricesRef.current.set(t.symbol, t.price);
+        }
+        const open = openPricesRef.current.get(t.symbol)!;
+        const change = t.price - open;
+        const changePct = open > 0 ? (change / open) * 100 : 0;
+
+        const ticker = { ...t, change, changePct };
+        dispatch({ type: 'SET_TICKER', ticker });
+        processTicker(ticker);
+        break;
+      }
+
+      case 'heartbeat': {
+        const latency = Date.now() - connectTimeRef.current;
+        dispatch({ type: 'SET_METRICS', metrics: {
+          ...frame.data,
+          latencyMs: Math.max(0, Math.min(latency * 0.1, 999)),
+        }});
+        connectTimeRef.current = Date.now();
+        break;
+      }
+    }
+  }, [processLobUpdate, addTrade, processTicker]);
+
+  useMarketSocket({
+    url: 'ws://localhost:8080/ws',
+    onFrame: handleFrame,
+    onStatusChange: (status) => dispatch({ type: 'SET_STATUS', status }),
+  });
+
+  const { symbol, status, tickers, metrics } = state;
+  const currentTicker = tickers.get(symbol);
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100vh',
+        background: 'var(--color-void)',
+        overflow: 'hidden',
+      }}
+    >
+      {/* ─── TOP HEADER ─────────────────────── */}
+      <Header
+        selectedSymbol={symbol}
+        onSymbolChange={(sym) => dispatch({ type: 'SET_SYMBOL', symbol: sym })}
+        status={status}
+        ticker={currentTicker ? {
+          price:     currentTicker.price,
+          change:    currentTicker.change,
+          changePct: currentTicker.changePct,
+        } : undefined}
+      />
+
+      {/* ─── MAIN LAYOUT ────────────────────── */}
+      {/*
+        Layout: 3-column
+        Left:   Order Entry + Metrics (narrow, ~240px)
+        Center: Chart (flex-1) + Trade Feed below
+        Right:  Order Book (narrow, ~280px)
+      */}
+      <div
+        style={{
+          flex: 1,
+          display: 'grid',
+          gridTemplateColumns: '240px 1fr 280px',
+          gridTemplateRows: '1fr',
+          gap: '1px',
+          background: 'var(--color-void)',
+          overflow: 'hidden',
+          padding: '1px',
+        }}
+      >
+        {/* ── LEFT COLUMN ── */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1px', overflow: 'hidden' }}>
+          <div style={{ flex: '0 0 auto' }}>
+            <MetricsPanel metrics={metrics} symbol={symbol} />
+          </div>
+          <div style={{ flex: 1, minHeight: 0 }}>
+            <OrderEntry symbol={symbol} />
+          </div>
+        </div>
+
+        {/* ── CENTER COLUMN ── */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1px', overflow: 'hidden' }}>
+          {/* Chart: 65% height */}
+          <div style={{ flex: '0 0 65%', minHeight: 0 }}>
+            <CandleChart getCandles={getCandles} symbol={symbol} />
+          </div>
+          {/* Trade feed: 35% height */}
+          <div style={{ flex: 1, minHeight: 0 }}>
+            <TradeFeed getTrades={getTrades} symbol={symbol} />
+          </div>
+        </div>
+
+        {/* ── RIGHT COLUMN ── */}
+        <div style={{ overflow: 'hidden' }}>
+          <OrderBookComponent getBook={getBook} symbol={symbol} />
+        </div>
+      </div>
+
+      {/* ─── STATUS BAR ─────────────────────── */}
+      <StatusBar
+        ordersPerSec={metrics.ordersPerSec}
+        totalTrades={metrics.totalTrades}
+        latencyMs={metrics.latencyMs}
+      />
+    </div>
+  );
+}
+```
+
+---
+
+## 6. BINARY PROTOCOL SPECIFICATION
+
+Full wire format documentation. The TypeScript decoder MUST match this exactly.
+
+```
+══════════════════════════════════════════════════════════════
+  TARTARUS BINARY WIRE PROTOCOL v1
+  Byte order: BIG ENDIAN (network byte order) for all integers
+══════════════════════════════════════════════════════════════
+
+FRAME STRUCTURE:
+  [FRAME_TYPE: u8][PAYLOAD...]
+
+All frames start with a 1-byte frame type discriminator.
+
+──────────────────────────────────────────────────────────────
+FRAME 0x01 — TRADE EXECUTION
+Total: 48 bytes
+
+Offset  Size  Type  Description
+0       1     u8    Frame type = 0x01
+1       6     [u8]  Symbol (ASCII, null-padded to 6 bytes)
+7       8     u64   Buy order ID
+15      8     u64   Sell order ID
+23      8     u64   Execution price (in cents, i.e. price × 100)
+31      8     u64   Quantity (shares or token units)
+39      8     u64   Timestamp (nanoseconds since UNIX epoch)
+47      1     u8    Aggressor side (0=Buy, 1=Sell)
+
+──────────────────────────────────────────────────────────────
+FRAME 0x02 — LOB PRICE LEVEL UPDATE
+Total: 36 bytes
+
+Offset  Size  Type  Description
+0       1     u8    Frame type = 0x02
+1       6     [u8]  Symbol
+7       1     u8    Side (0=Bid/Buy, 1=Ask/Sell)
+8       8     u64   Price (in cents)
+16      8     u64   Total quantity at this level (0 = level removed)
+24      4     u32   Number of orders at this level
+28      8     u64   Timestamp (nanoseconds)
+
+──────────────────────────────────────────────────────────────
+FRAME 0x03 — TICKER UPDATE
+Total: 39 bytes
+
+Offset  Size  Type  Description
+0       1     u8    Frame type = 0x03
+1       6     [u8]  Symbol
+7       8     u64   Mid price (in cents)
+15      8     u64   Best bid (in cents)
+23      8     u64   Best ask (in cents)
+31      8     u64   Timestamp (nanoseconds)
+
+──────────────────────────────────────────────────────────────
+FRAME 0x04 — FULL BOOK SNAPSHOT
+Variable length
+
+Offset  Size  Type  Description
+0       1     u8    Frame type = 0x04
+1       6     [u8]  Symbol
+7       2     u16   Number of bid levels (N_bids)
+9       2     u16   Number of ask levels (N_asks)
+11      ...         N_bids × Level record
+...     ...         N_asks × Level record
+
+Level record (17 bytes each):
+  0     1     u8    Side (0=Bid, 1=Ask)
+  1     8     u64   Price (in cents)
+  9     8     u64   Quantity
+
+──────────────────────────────────────────────────────────────
+FRAME 0x05 — HEARTBEAT
+Total: 25 bytes
+
+Offset  Size  Type  Description
+0       1     u8    Frame type = 0x05
+1       8     u64   Server timestamp (nanoseconds)
+9       8     u64   Orders processed per second
+17      8     u64   Total trades executed since start
+
+══════════════════════════════════════════════════════════════
+PRICE ENCODING:
+  All prices are stored as unsigned 64-bit integers in CENTS.
+  To convert from display dollars to wire cents: multiply by 100
+  To convert from wire cents to display dollars: divide by 100
+
+  Example: $875.25 → 87525 on the wire
+  Example: $67,420.00 (BTC) → 6742000 on the wire
+══════════════════════════════════════════════════════════════
+```
+
+---
+
+## 7. FAKE DATA SIMULATION DESIGN
+
+### How the Simulation Works
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                   TARTARUS SIMULATION LOOP                   │
+│                    (runs every 5ms)                          │
+└─────────────────────────────────────────────────────────────┘
+           │
+           ▼
+┌────────────────────┐
+│  GBM Price Step    │  → Updates "fair value" price for symbol
+│  (each symbol)     │    using geometric Brownian motion
+└────────────────────┘
+           │
+           ▼
+┌────────────────────┐
+│   Bot Order Gen    │  → Market Maker: posts bid/ask around mid
+│                    │  → Momentum:    chases price moves
+│                    │  → Noise:       random limit orders
+│                    │  → Institutional: rare large blocks
+└────────────────────┘
+           │
+           ▼
+┌────────────────────┐
+│  Matching Engine   │  → BTreeMap LOB processes each order
+│  (process_order)   │  → Generates Trade events when crossing
+└────────────────────┘
+           │
+           ▼
+┌────────────────────┐
+│  Binary Encode &   │  → Trades → FRAME_TRADE
+│  Broadcast         │  → LOB updates → FRAME_LOB_UPDATE
+│                    │  → Ticker → FRAME_TICKER
+└────────────────────┘
+           │
+           ▼
+┌────────────────────┐
+│  WS Broadcast      │  → All connected clients receive frames
+│  Channel           │  → Using tokio broadcast channel
+└────────────────────┘
+```
+
+### Simulation Parameters
+
+| Symbol | Init Price | Volatility | Drift     | Tick | Spread ~  |
+|--------|-----------|-----------|---------|------|-----------|
+| NVDA   | $875.00   | 55%       | +15%    | $0.01 | $0.02-0.08 |
+| AAPL   | $192.50   | 28%       | +8%     | $0.01 | $0.01-0.04 |
+| TSLA   | $245.00   | 70%       | -5%     | $0.01 | $0.02-0.10 |
+| BTC    | $67,420   | 80%       | +20%    | $1.00 | $1-5 |
+| ETH    | $3,520    | 75%       | +18%    | $0.10 | $0.20-1.00 |
+| SPX    | $5,340    | 18%       | +7%     | $0.05 | $0.05-0.20 |
+
+### Market Regime Simulation
+
+The GBM parameters above simulate "normal" market conditions. For extra realism, the drift and volatility can be made time-varying (not required for v1, but noted here for future enhancement).
+
+---
+
+## 8. AESTHETIC DESIGN SYSTEM
+
+### Philosophy: "Armatura Pecuniae" (The Armor of Money)
+
+The TARTARUS terminal should evoke: a Roman centurion who studied at Oxford, trades derivatives for a sovereign wealth fund, and views retail investors the way Augustus viewed barbarians.
+
+**Visual References:**
+- The reading rooms of the Bodleian Library (dark wood, serious typography)
+- Bloomberg Terminal (information density, monochrome data)
+- 19th century stock ticker tape machines
+- Roman architectural relief sculpture (geometric ornament, weight, permanence)
+
+### Color Psychology
+
+| Color | Hex | Use | Meaning |
+|-------|-----|-----|---------|
+| Void Black | `#050508` | Background | The abyss; opacity; secrets |
+| Obsidian | `#0a0a10` | Panels | Depth; premium feel |
+| Roman Gold | `#c8960c` | Accents | Authority; institutional power |
+| Dim Gold | `#8b6510` | Borders | Restraint; classicism |
+| Legionary Green | `#2ecc71` | Bids/Buys | Advance; growth |
+| Carthaginian Red | `#e74c3c` | Asks/Sells | Retreat; decline |
+| Parchment | `#d4cfc4` | Primary text | Aged authority |
+| Stone | `#8a8575` | Secondary | Distance; impartiality |
+
+### Typography System
+
+| Role | Font | Usage |
+|------|------|-------|
+| `--font-display` | Playfair Display | Logo, major headings |
+| `--font-body` | EB Garamond | Body copy, descriptions |
+| `--font-label` | Cormorant Garamond 300 | Panel labels, small caps |
+| `--font-mono` | JetBrains Mono | All numerical data |
+
+### Layout Principles
+
+1. **No padding waste** — every pixel is information or intentional void
+2. **1px gaps** between panels expose the void background — panels float in darkness
+3. **Sharp corners only** — `border-radius: 0` everywhere. Curves are for consumer apps.
+4. **Gold only for hierarchy** — nothing else gets the gold color treatment
+5. **Status through density** — busy panels = active market; sparse = thin market
+6. **No tooltips, no modals** — everything visible at all times like a trading floor
+
+---
+
+## 9. LOCAL RUN INSTRUCTIONS
+
+These are the exact commands needed to run TARTARUS locally. Include these in a `README.md` at the project root.
+
+### Prerequisites
+
+```bash
+# Rust (stable)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+rustup update stable
+
+# Node.js 18+ (use nvm recommended)
+nvm install 18
+nvm use 18
+
+# Or verify existing:
+rustc --version    # should be 1.75+
+node --version     # should be 18+
+npm --version
+```
+
+### Step 1: Start the Engine
+
+```bash
+cd tartarus/engine
+cargo build --release
+./target/release/tartarus
+
+# Or in development (slower compile, better debug):
+cargo run
+
+# You should see:
+# 🏛️  TARTARUS engine listening on http://0.0.0.0:8080
+# 📡  WebSocket feed at ws://localhost:8080/ws
+# 🔌  REST API at http://localhost:8080/api/
+```
+
+### Step 2: Start the Terminal
+
+```bash
+cd tartarus/terminal
+npm install
+npm run dev
+
+# You should see:
+# ▲ Next.js 14.x.x
+# - Local: http://localhost:3000
+```
+
+### Step 3: Open the Terminal
+
+```
+http://localhost:3000
+```
+
+The terminal should connect instantly and begin showing live simulated market data.
+
+### Verify the Engine is Working
+
+```bash
+# Check REST API
+curl http://localhost:8080/api/symbols
+# → {"symbols":["NVDA","AAPL","TSLA","BTC","ETH","SPX"]}
+
+curl http://localhost:8080/api/ticker/NVDA
+# → {"symbol":"NVDA","mid_price":875.42,"bid":875.38,...}
+
+# Watch WebSocket frames (requires websocat)
+websocat ws://localhost:8080/ws | xxd | head -50
+```
+
+### Port Configuration
+
+| Service | Default Port | Change Location |
+|---------|-------------|----------------|
+| Rust Engine HTTP/WS | 8080 | `engine/src/main.rs` last lines |
+| Next.js Frontend | 3000 | `package.json` dev script |
+
+---
+
+## 10. IMPLEMENTATION ORDER FOR CLAUDE CODE
+
+**Follow this exact sequence to avoid compilation errors and missing dependencies.**
+
+### Phase 1: Backend Foundation (implement in this order)
+
+```
+1.  engine/Cargo.toml
+2.  engine/src/orderbook/types.rs
+3.  engine/src/orderbook/level.rs
+4.  engine/src/orderbook/book.rs
+5.  engine/src/orderbook/matching.rs
+6.  engine/src/orderbook/mod.rs          ← pub mod types; pub mod level; pub mod book; pub mod matching;
+7.  engine/src/simulator/gbm.rs
+8.  engine/src/simulator/bots.rs
+9.  engine/src/simulator/market.rs
+10. engine/src/simulator/mod.rs          ← pub mod gbm; pub mod bots; pub mod market;
+11. engine/src/protocol/encoder.rs
+12. engine/src/protocol/mod.rs           ← pub mod encoder;
+13. engine/src/metrics.rs
+14. engine/src/server/broadcast.rs
+15. engine/src/server/ws_handler.rs
+16. engine/src/server/rest.rs
+17. engine/src/server/mod.rs             ← pub mod broadcast; pub mod ws_handler; pub mod rest;
+18. engine/src/main.rs
+```
+
+**After Phase 1:** Run `cargo build` and fix any compiler errors before moving to frontend.
+
+### Phase 2: Frontend Foundation (implement in this order)
+
+```
+1.  terminal/package.json
+2.  terminal/next.config.js
+3.  terminal/tsconfig.json
+4.  terminal/tailwind.config.js
+5.  terminal/postcss.config.js
+6.  terminal/src/app/globals.css         ← The full CSS with all design tokens
+7.  terminal/src/types/market.ts
+8.  terminal/src/lib/protocol.ts         ← Binary decoder
+9.  terminal/src/lib/constants.ts
+10. terminal/src/lib/utils.ts
+11. terminal/src/hooks/useMarketSocket.ts
+12. terminal/src/hooks/useOrderBook.ts
+13. terminal/src/hooks/useTradeHistory.ts
+14. terminal/src/hooks/useChartData.ts
+```
+
+### Phase 3: Frontend Components
+
+```
+15. terminal/src/components/OrderBook/renderer.ts
+16. terminal/src/components/OrderBook/index.tsx
+17. terminal/src/components/Chart/CandleRenderer.ts
+18. terminal/src/components/Chart/index.tsx
+19. terminal/src/components/TradeFeed/renderer.ts
+20. terminal/src/components/TradeFeed/index.tsx
+21. terminal/src/components/Terminal/Header.tsx
+22. terminal/src/components/Terminal/StatusBar.tsx
+23. terminal/src/components/OrderEntry/index.tsx
+24. terminal/src/components/Metrics/index.tsx
+25. terminal/src/app/layout.tsx
+26. terminal/src/app/page.tsx
+```
+
+### Phase 4: Verify & Fix
+
+```bash
+# Backend
+cd engine && cargo clippy && cargo build --release
+
+# Frontend  
+cd terminal && npm run build
+
+# Both together
+cd engine && cargo run &
+cd terminal && npm run dev
+```
+
+---
+
+## APPENDIX A: COMMON PITFALLS & SOLUTIONS
+
+### Rust Pitfalls
+
+| Problem | Solution |
+|---------|----------|
+| `axum` version conflicts with `tokio-tungstenite` | Pin exact versions in Cargo.toml as given |
+| `broadcast::RecvError::Lagged` panics | Catch and continue — it's expected when clients are slow |
+| BTreeMap borrow issues in matching loop | Use `remove` + `insert` pattern instead of `get_mut` when modifying |
+| `u64` price overflow for very long runs | Prices are in cents, GBM is bounded — no realistic overflow |
+| CORS errors from frontend | The `tower-http` CorsLayer with `Any` handles this |
+
+### TypeScript/Next.js Pitfalls
+
+| Problem | Solution |
+|---------|----------|
+| Canvas DPR blurriness | Always scale by `window.devicePixelRatio` |
+| Memory leaks in RAF loop | Always `cancelAnimationFrame` in useEffect cleanup |
+| WebSocket sends before open | Check `readyState === WebSocket.OPEN` before sending |
+| `'use client'` missing on canvas components | Required for any component using `useRef`, `useEffect` |
+| Binary data arrives as `Blob` not `ArrayBuffer` | Set `ws.binaryType = 'arraybuffer'` immediately after creating WS |
+| u64 overflow in JS | Values in our protocol are all < 2^53, safe as JS numbers |
+
+### Performance Tips
+
+| Issue | Solution |
+|-------|----------|
+| Too many React re-renders | Keep ticker state minimal; canvas reads from refs |
+| RAF loop too slow | Move heavy computation out of RAF; just read and draw |
+| WebSocket backpressure | Rust broadcaster drops lagged clients gracefully |
+| Font render lag on canvas | Pre-set `ctx.font` outside loops when possible |
+
+---
+
+## APPENDIX B: `engine/src/orderbook/mod.rs`
+
+```rust
+pub mod types;
+pub mod level;
+pub mod book;
+pub mod matching;
+```
+
+## APPENDIX C: `engine/src/simulator/mod.rs`
+
+```rust
+pub mod gbm;
+pub mod bots;
+pub mod market;
+```
+
+## APPENDIX D: `engine/src/protocol/mod.rs`
+
+```rust
+pub mod encoder;
+```
+
+## APPENDIX E: `engine/src/server/mod.rs`
+
+```rust
+pub mod broadcast;
+pub mod ws_handler;
+pub mod rest;
+```
+
+## APPENDIX F: `terminal/src/lib/constants.ts`
+
+```typescript
+export const ENGINE_WS_URL  = 'ws://localhost:8080/ws';
+export const ENGINE_API_URL = 'http://localhost:8080/api';
+export const SYMBOLS        = ['NVDA', 'AAPL', 'TSLA', 'BTC', 'ETH', 'SPX'] as const;
+export type SymbolName      = typeof SYMBOLS[number];
+
+// Canvas render config
+export const ORDERBOOK_ROWS     = 14;
+export const ORDERBOOK_ROW_H    = 22;
+export const TRADE_FEED_ROW_H   = 24;
+export const MAX_CANDLES        = 200;
+export const CANDLE_PERIOD_MS   = 5000;
+```
+
+## APPENDIX G: `terminal/src/lib/utils.ts`
+
+```typescript
+export function formatPrice(price: number, symbol: string): string {
+  if (['BTC'].includes(symbol)) return price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (['ETH'].includes(symbol)) return price.toFixed(2);
+  if (price >= 1000) return price.toFixed(2);
+  return price.toFixed(4);
+}
+
+export function formatQty(qty: number): string {
+  if (qty >= 1_000_000) return `${(qty / 1_000_000).toFixed(1)}M`;
+  if (qty >= 1_000)     return `${(qty / 1_000).toFixed(1)}K`;
+  return qty.toString();
+}
+
+export function formatTimestamp(tsMs: number): string {
+  const d = new Date(tsMs);
+  return `${d.getHours().toString().padStart(2,'0')}:${d.getMinutes().toString().padStart(2,'0')}:${d.getSeconds().toString().padStart(2,'0')}.${d.getMilliseconds().toString().padStart(3,'0')}`;
+}
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+/** Clamp value between min and max */
+export function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+```
+
+## APPENDIX H: `terminal/postcss.config.js`
+
+```javascript
+module.exports = {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+};
+```
+
+## APPENDIX I: `terminal/tsconfig.json`
+
+```json
+{
+  "compilerOptions": {
+    "target": "es2017",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "incremental": true,
+    "plugins": [{ "name": "next" }],
+    "paths": { "@/*": ["./src/*"] }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}
+```
+
+---
+
+# ████████████████████████████████████████████████
+# END OF PROJECT TARTARUS SPECIFICATION
+# ████████████████████████████████████████████████
+#
+# Total files to create: ~45
+# Estimated implementation: Full, complete, production-quality
+# Simulated throughput: 10,000–100,000+ orders/second
+# Frame rate: 60fps canvas rendering
+# Latency: <1ms engine processing, <10ms WS delivery
+#
+# "Aut viam inveniam aut faciam."
+# (I shall either find a way or make one.)
+#                              — Attributed to Hannibal Barca
+# ████████████████████████████████████████████████

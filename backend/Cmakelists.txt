@@ -1,0 +1,47 @@
+cmake_minimum_required(VERSION 3.20)
+project(tartarus-engine CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# ── Release optimisations (mirrors Rust's profile.release) ─────────────────
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG -march=native -flto")
+
+# ── Dependencies ────────────────────────────────────────────────────────────
+find_package(Threads REQUIRED)
+find_package(Boost 1.81 REQUIRED COMPONENTS system)
+
+# nlohmann/json — header-only, fetched at configure time
+include(FetchContent)
+FetchContent_Declare(
+  nlohmann_json
+  URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+  URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
+)
+FetchContent_MakeAvailable(nlohmann_json)
+
+# ── Sources ─────────────────────────────────────────────────────────────────
+add_executable(tartarus
+  src/main.cpp
+)
+
+target_include_directories(tartarus PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${Boost_INCLUDE_DIRS}
+)
+
+target_link_libraries(tartarus
+  PRIVATE
+    Threads::Threads
+    Boost::system
+    nlohmann_json::nlohmann_json
+)
+
+# Warn loudly but don't error (helps iterate quickly)
+target_compile_options(tartarus PRIVATE -Wall -Wextra)
+
+install(TARGETS tartarus RUNTIME DESTINATION bin)

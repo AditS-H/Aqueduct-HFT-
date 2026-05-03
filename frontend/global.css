@@ -1,0 +1,226 @@
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=EB+Garamond:ital,wght@0,400;0,500;1,400&family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300&family=JetBrains+Mono:wght@300;400;500;600&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ═══════════════════════════════════════════════
+   DESIGN TOKENS — TARTARUS DARK POOL TERMINAL
+   ═══════════════════════════════════════════════ */
+:root {
+  --color-void:         #050508;
+  --color-obsidian:     #0a0a10;
+  --color-slate:        #0f0f18;
+  --color-panel:        #13131f;
+  --color-panel-light:  #1a1a2e;
+  --color-border:       #252535;
+  --color-border-light: #35354a;
+  --color-border-gold:  #4a3800;
+
+  --color-gold:         #c8960c;
+  --color-gold-light:   #e8b84b;
+  --color-gold-dim:     #8b6510;
+  --color-gold-faint:   #2a1e00;
+
+  --color-bid:          #1a5c35;
+  --color-bid-mid:      #1e7040;
+  --color-bid-bright:   #2ecc71;
+  --color-ask:          #5c1a1a;
+  --color-ask-mid:      #7a1f1f;
+  --color-ask-bright:   #e74c3c;
+
+  --color-text-primary:   #d4cfc4;
+  --color-text-secondary: #8a8575;
+  --color-text-dim:       #4a4840;
+  --color-text-gold:      #c8960c;
+  --color-text-bid:       #2ecc71;
+  --color-text-ask:       #e74c3c;
+
+  --font-display: 'Playfair Display', Georgia, serif;
+  --font-body:    'EB Garamond', Georgia, serif;
+  --font-label:   'Cormorant Garamond', Georgia, serif;
+  --font-mono:    'JetBrains Mono', 'Fira Code', monospace;
+
+  --panel-padding:  16px;
+  --panel-gap:      1px;
+  --border-radius:  0;
+
+  --glow-gold: 0 0 20px rgba(200,150,12,0.15), 0 0 40px rgba(200,150,12,0.05);
+  --glow-bid:  0 0 20px rgba(46,204,113,0.1);
+  --glow-ask:  0 0 20px rgba(231,76,60,0.1);
+}
+
+/* ═══════════════════════════════════════════════ RESET */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+
+body {
+  background-color: var(--color-void);
+  color:            var(--color-text-primary);
+  font-family:      var(--font-body);
+  font-size:        14px;
+  line-height:      1.4;
+  -webkit-font-smoothing:  antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Grain texture overlay */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+  pointer-events: none;
+  z-index: 9999;
+  opacity: 0.4;
+}
+
+/* ═══════════════════════════════════════════════ PANELS */
+.panel {
+  background-color: var(--color-panel);
+  border:           1px solid var(--color-border);
+  position:         relative;
+}
+.panel-header {
+  display:          flex;
+  align-items:      center;
+  justify-content:  space-between;
+  padding:          8px 12px;
+  border-bottom:    1px solid var(--color-border);
+  background-color: var(--color-obsidian);
+}
+.panel-title {
+  font-family:   var(--font-label);
+  font-size:     11px;
+  font-weight:   300;
+  letter-spacing:0.2em;
+  text-transform:uppercase;
+  color:         var(--color-text-gold);
+}
+.panel-subtitle {
+  font-family:   var(--font-mono);
+  font-size:     10px;
+  color:         var(--color-text-dim);
+  letter-spacing:0.05em;
+}
+
+/* Roman arch accent */
+.panel-accent-top::before {
+  content:  '';
+  position: absolute;
+  top:      -1px;
+  left:     20%;
+  right:    20%;
+  height:   2px;
+  background: linear-gradient(to right, transparent, var(--color-gold-dim), var(--color-gold), var(--color-gold-dim), transparent);
+}
+
+/* Corner ornaments */
+.corner-ornament { position:absolute; width:12px; height:12px; border-color:var(--color-gold-dim); border-style:solid; }
+.corner-ornament.tl { top:3px; left:3px;   border-width:1px 0 0 1px; }
+.corner-ornament.tr { top:3px; right:3px;  border-width:1px 1px 0 0; }
+.corner-ornament.bl { bottom:3px; left:3px;  border-width:0 0 1px 1px; }
+.corner-ornament.br { bottom:3px; right:3px; border-width:0 1px 1px 0; }
+
+/* ═══════════════════════════════════════════════ TYPOGRAPHY */
+.price-up   { color: var(--color-bid-bright); }
+.price-down { color: var(--color-ask-bright); }
+.price-flat { color: var(--color-text-secondary); }
+.mono       { font-family: var(--font-mono); }
+.display    { font-family: var(--font-display); }
+.label-font { font-family: var(--font-label); }
+
+/* ═══════════════════════════════════════════════ SCROLLBARS */
+::-webkit-scrollbar       { width:4px; height:4px; }
+::-webkit-scrollbar-track { background:var(--color-obsidian); }
+::-webkit-scrollbar-thumb { background:var(--color-border-light); }
+::-webkit-scrollbar-thumb:hover { background:var(--color-gold-dim); }
+
+/* ═══════════════════════════════════════════════ ANIMATIONS */
+@keyframes pulse-gold {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.4; }
+}
+@keyframes flash-bid {
+  0%   { background-color: rgba(46,204,113,0.3); }
+  100% { background-color: transparent; }
+}
+@keyframes flash-ask {
+  0%   { background-color: rgba(231,76,60,0.3); }
+  100% { background-color: transparent; }
+}
+@keyframes slide-in-trade {
+  from { opacity:0; transform:translateX(-8px); }
+  to   { opacity:1; transform:translateX(0); }
+}
+.anim-pulse-gold { animation: pulse-gold 2s ease-in-out infinite; }
+.anim-flash-bid  { animation: flash-bid  0.4s ease-out forwards; }
+.anim-flash-ask  { animation: flash-ask  0.4s ease-out forwards; }
+
+/* ═══════════════════════════════════════════════ BUTTONS */
+.btn-gold {
+  background:     linear-gradient(135deg, var(--color-gold-dim), var(--color-gold));
+  color:          var(--color-obsidian);
+  font-family:    var(--font-label);
+  font-weight:    600;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  font-size:      11px;
+  padding:        8px 20px;
+  border:         none;
+  cursor:         pointer;
+  transition:     all 0.2s;
+}
+.btn-gold:hover { background:linear-gradient(135deg,var(--color-gold),var(--color-gold-light)); box-shadow:var(--glow-gold); }
+
+.btn-bid {
+  background:     var(--color-bid);
+  color:          var(--color-bid-bright);
+  border:         1px solid var(--color-bid-mid);
+  font-family:    var(--font-label);
+  font-weight:    600;
+  letter-spacing: 0.1em;
+  font-size:      12px;
+  padding:        10px 24px;
+  cursor:         pointer;
+  transition:     all 0.15s;
+  text-transform: uppercase;
+}
+.btn-bid:hover { background:var(--color-bid-mid); box-shadow:var(--glow-bid); }
+
+.btn-ask {
+  background:     var(--color-ask);
+  color:          var(--color-ask-bright);
+  border:         1px solid var(--color-ask-mid);
+  font-family:    var(--font-label);
+  font-weight:    600;
+  letter-spacing: 0.1em;
+  font-size:      12px;
+  padding:        10px 24px;
+  cursor:         pointer;
+  transition:     all 0.15s;
+  text-transform: uppercase;
+}
+.btn-ask:hover { background:var(--color-ask-mid); box-shadow:var(--glow-ask); }
+
+/* ═══════════════════════════════════════════════ INPUTS */
+.input-dark {
+  background:  var(--color-obsidian);
+  border:      1px solid var(--color-border);
+  color:       var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-size:   13px;
+  padding:     8px 10px;
+  width:       100%;
+  outline:     none;
+  transition:  border-color 0.2s;
+}
+.input-dark:focus       { border-color: var(--color-gold-dim); }
+.input-dark::placeholder { color: var(--color-text-dim); }
+
+/* ═══════════════════════════════════════════════ STATUS DOT */
+.status-dot { width:6px; height:6px; border-radius:50%; display:inline-block; }
+.status-dot.connected    { background:var(--color-bid-bright); box-shadow:0 0 8px var(--color-bid-bright); animation:pulse-gold 2s infinite; }
+.status-dot.disconnected { background:var(--color-ask-bright); }
+.status-dot.connecting   { background:var(--color-gold); animation:pulse-gold 0.8s infinite; }
+.status-dot.error        { background:var(--color-ask-bright); }
