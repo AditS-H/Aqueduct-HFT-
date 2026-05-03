@@ -32,8 +32,8 @@
 #include <algorithm>
 #include <atomic>
 
-#include "orderbook/book.hpp"
-#include "simulator/market.hpp"
+#include "book.hpp"
+#include "market.hpp"
 #include "metrics.hpp"
 
 namespace beast     = boost::beast;
@@ -43,19 +43,53 @@ namespace net       = boost::asio;
 using     tcp       = net::ip::tcp;
 using     json      = nlohmann::json;
 
+class BroadcastManager;
+
+// ─────────────────────────────────────────────────────────────
+//  WsSession — one WebSocket connection
+// ─────────────────────────────────────────────────────────────
+class WsSession : public std::enable_shared_from_this<WsSession> {
+public:
+    WsSession(tcp::socket socket, std::shared_ptr<BroadcastManager> mgr)
+        : ws_(std::move(socket)), broadcast_mgr_(std::move(mgr)) {}
+
+    // Run the WebSocket handshake, then register and start reading
+    void run(http::request<http::string_body> req);
+
+    // Enqueue a binary message for sending (thread-safe via io_context strand)
+    void send(std::shared_ptr<std::vector<uint8_t>> data) {
+        // Must only be called from the io_context thread or with external locking.
+        write_queue_.push_back(std::move(data));
+        if (write_queue_.size() == 1) {
+            do_write();
+        }
+    }
+
+private:
+    void on_accept(beast::error_code ec);
+    void do_read();
+    void on_read(beast::error_code ec, std::size_t);
+    void do_write();
+    void on_write(beast::error_code ec, std::size_t);
+
+    websocket::stream<beast::tcp_stream>              ws_;
+    beast::flat_buffer                                 buffer_;
+    std::shared_ptr<BroadcastManager>                  broadcast_mgr_;
+    std::vector<std::shared_ptr<std::vector<uint8_t>>> write_queue_;
+};
+
 // ─────────────────────────────────────────────────────────────
 //  BroadcastManager — thread-safe set of WebSocket sessions
 // ─────────────────────────────────────────────────────────────
-class WsSession;
-
 class BroadcastManager {
 public:
     using SessionPtr = std::shared_ptr<WsSession>;
 
     void add_session(SessionPtr s) {
         std::lock_guard lock(mutex_);
-        sessions_.insert(s);
+        sessions_.push_back(s); // Fixed from insert() to push_back()
     }
+    
     void remove_session(WsSession* raw) {
         std::lock_guard lock(mutex_);
         sessions_.erase(std::remove_if(sessions_.begin(), sessions_.end(),
@@ -68,7 +102,7 @@ public:
         auto shared_data = std::make_shared<std::vector<uint8_t>>(std::move(data));
         std::lock_guard lock(mutex_);
         for (auto& wp : sessions_) {
-            wp->send(shared_data);
+            wp->send(shared_data); // WsSession is now fully defined
         }
     }
 
@@ -82,77 +116,53 @@ private:
     std::vector<SessionPtr>           sessions_;  // vector, not set (simpler)
 };
 
-// ─────────────────────────────────────────────────────────────
-//  WsSession — one WebSocket connection
-// ─────────────────────────────────────────────────────────────
-class WsSession : public std::enable_shared_from_this<WsSession> {
-public:
-    WsSession(tcp::socket socket, std::shared_ptr<BroadcastManager> mgr)
-        : ws_(std::move(socket)), broadcast_mgr_(std::move(mgr)) {}
+// ── WsSession implementation details moved here to satisfy BroadcastManager dependency ──
+void WsSession::run(http::request<http::string_body> req) {
+    ws_.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
+    ws_.set_option(websocket::stream_base::decorator(
+        [](websocket::response_type& res) {
+            res.set(http::field::server, "TARTARUS/1.0");
+            res.set(http::field::access_control_allow_origin, "*");
+        }));
+    ws_.async_accept(req, beast::bind_front_handler(&WsSession::on_accept, shared_from_this()));
+}
 
-    // Run the WebSocket handshake, then register and start reading
-    void run(http::request<http::string_body> req) {
-        ws_.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
-        ws_.set_option(websocket::stream_base::decorator(
-            [](websocket::response_type& res) {
-                res.set(http::field::server, "TARTARUS/1.0");
-                res.set(http::field::access_control_allow_origin, "*");
-            }));
-        ws_.async_accept(req, beast::bind_front_handler(&WsSession::on_accept, shared_from_this()));
+void WsSession::on_accept(beast::error_code ec) {
+    if (ec) return;
+    broadcast_mgr_->add_session(shared_from_this());
+    do_read();
+}
+
+void WsSession::do_read() {
+    ws_.async_read(buffer_,
+        beast::bind_front_handler(&WsSession::on_read, shared_from_this()));
+}
+
+void WsSession::on_read(beast::error_code ec, std::size_t) {
+    if (ec) {
+        broadcast_mgr_->remove_session(this);
+        return;
     }
+    buffer_.consume(buffer_.size()); // discard incoming for now
+    do_read();
+}
 
-    // Enqueue a binary message for sending (thread-safe via io_context strand)
-    void send(std::shared_ptr<std::vector<uint8_t>> data) {
-        // Must only be called from the io_context thread or with external locking.
-        write_queue_.push_back(std::move(data));
-        if (write_queue_.size() == 1) {
-            do_write();
-        }
+void WsSession::do_write() {
+    if (write_queue_.empty()) return;
+    ws_.binary(true);
+    ws_.async_write(
+        net::buffer(*write_queue_.front()),
+        beast::bind_front_handler(&WsSession::on_write, shared_from_this()));
+}
+
+void WsSession::on_write(beast::error_code ec, std::size_t) {
+    if (ec) {
+        broadcast_mgr_->remove_session(this);
+        return;
     }
-
-private:
-    void on_accept(beast::error_code ec) {
-        if (ec) return;
-        broadcast_mgr_->add_session(shared_from_this());
-        do_read();
-    }
-
-    void do_read() {
-        ws_.async_read(buffer_,
-            beast::bind_front_handler(&WsSession::on_read, shared_from_this()));
-    }
-
-    void on_read(beast::error_code ec, std::size_t) {
-        if (ec) {
-            broadcast_mgr_->remove_session(this);
-            return;
-        }
-        buffer_.consume(buffer_.size()); // discard incoming for now
-        do_read();
-    }
-
-    void do_write() {
-        if (write_queue_.empty()) return;
-        ws_.binary(true);
-        ws_.async_write(
-            net::buffer(*write_queue_.front()),
-            beast::bind_front_handler(&WsSession::on_write, shared_from_this()));
-    }
-
-    void on_write(beast::error_code ec, std::size_t) {
-        if (ec) {
-            broadcast_mgr_->remove_session(this);
-            return;
-        }
-        write_queue_.erase(write_queue_.begin());
-        if (!write_queue_.empty()) do_write();
-    }
-
-    websocket::stream<beast::tcp_stream>              ws_;
-    beast::flat_buffer                                 buffer_;
-    std::shared_ptr<BroadcastManager>                  broadcast_mgr_;
-    std::vector<std::shared_ptr<std::vector<uint8_t>>> write_queue_;
-};
+    write_queue_.erase(write_queue_.begin());
+    if (!write_queue_.empty()) do_write();
+}
 
 // ─────────────────────────────────────────────────────────────
 //  HTTP Session — handles one request, upgrades to WS if needed
@@ -229,9 +239,12 @@ private:
             json j;
             j["symbol"]      = sym;
             j["mid_price"]   = b.mid_price().value_or(0) / 100.0;
-            j["bid"]         = b.best_bid().has_value() ? b.best_bid().value() / 100.0 : nullptr;
-            j["ask"]         = b.best_ask().has_value() ? b.best_ask().value() / 100.0 : nullptr;
-            j["spread"]      = b.spread().has_value()   ? b.spread().value()   / 100.0 : nullptr;
+            
+            // Fixed ternary type mismatch
+            j["bid"]         = b.best_bid().has_value() ? nlohmann::json(b.best_bid().value() / 100.0) : nlohmann::json(nullptr);
+            j["ask"]         = b.best_ask().has_value() ? nlohmann::json(b.best_ask().value() / 100.0) : nlohmann::json(nullptr);
+            j["spread"]      = b.spread().has_value()   ? nlohmann::json(b.spread().value()   / 100.0) : nlohmann::json(nullptr);
+            
             j["order_count"] = b.order_count();
             return send_json(j.dump());
         }

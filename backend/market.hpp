@@ -1,6 +1,6 @@
 #pragma once
-#include "../orderbook/book.hpp"
-#include "../orderbook/matching.hpp"
+#include "book.hpp"
+#include "matching.hpp"
 #include "gbm.hpp"
 #include "bots.hpp"
 #include <unordered_map>

@@ -1,0 +1,62 @@
+# ==========================================
+# BACKEND (C++ / CMake)
+# ==========================================
+# Ignore the entire build folder (this is crucial!)
+backend/build/
+
+# Compiled Object files and Executables
+*.o
+*.obj
+*.exe
+*.dll
+*.so
+*.dylib
+tartarus
+
+# CMake generated files (just in case you build in the root)
+CMakeCache.txt
+CMakeFiles/
+Makefile
+cmake_install.cmake
+compile_commands.json
+
+# ==========================================
+# FRONTEND (Next.js / Node.js)
+# ==========================================
+# Dependencies (NEVER commit these!)
+frontend/node_modules/
+node_modules/
+
+# Next.js build output
+frontend/.next/
+.next/
+out/
+build/
+
+# Node logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment variables (Security!)
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Vercel telemetry
+.vercel
+
+# ==========================================
+# OS & EDITOR FILES
+# ==========================================
+# macOS
+.DS_Store
+
+# Windows
+Thumbs.db
+
+# VS Code (Optional: ignores your personal editor settings)
+.vscode/

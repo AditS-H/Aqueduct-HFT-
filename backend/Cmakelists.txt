@@ -25,12 +25,14 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(nlohmann_json)
 
 # ── Sources ─────────────────────────────────────────────────────────────────
+# Updated: main.cpp is in the root directory, not a src/ folder
 add_executable(tartarus
-  src/main.cpp
+  main.cpp
 )
 
+# Updated: Include current directory instead of src/ directory
 target_include_directories(tartarus PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}
   ${Boost_INCLUDE_DIRS}
 )
 

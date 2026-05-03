@@ -3,11 +3,14 @@
 // High-Frequency Dark Pool Simulator
 // ██████████████████████████████████████████████████████████
 
-#include "server/server.hpp"
-#include "simulator/market.hpp"
-#include "protocol/encoder.hpp"
+#include "server.hpp"
+#include "market.hpp"
+#include "encoder.hpp"
 #include "metrics.hpp"
-#include "orderbook/types.hpp"
+#include "types.hpp"
+#include "book.hpp"
+#include "bots.hpp"
+
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
