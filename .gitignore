@@ -60,3 +60,5 @@ Thumbs.db
 
 # VS Code (Optional: ignores your personal editor settings)
 .vscode/
+
+make.txt
